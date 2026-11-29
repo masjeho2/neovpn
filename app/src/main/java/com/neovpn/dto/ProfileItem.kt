@@ -24,10 +24,13 @@ data class ProfileItem(
     var encryption: String = "",
     var protocol: String = "",
     var protocolSettings: String = "",
+    // Reality
+    var publicKey: String = "",
+    var shortId: String = "",
+    var spiderX: String = "",
     // Subscription
     var subRemarks: String = "",
     var subUrl: String = "",
-    // Stats
     // Stats
     var lastLatency: Int = 0,
     var lastSpeed: Long = 0,
@@ -68,37 +71,49 @@ data class ProfileItem(
         )
     }
 
+    private fun enc(v: String): String = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+
+    private fun hostPort(): String =
+        if (address.contains(':') && !address.startsWith("[")) "[$address]:$port" else "$address:$port"
+
     private fun toVlessUri(): String {
         val params = mutableListOf<String>()
-        if (security.isNotEmpty()) params.add("security=$security")
-        if (sni.isNotEmpty()) params.add("sni=$sni")
-        if (fingerprint.isNotEmpty()) params.add("fp=$fingerprint")
-        if (alpn.isNotEmpty()) params.add("alpn=$alpn")
-        if (flow.isNotEmpty()) params.add("flow=$flow")
-        if (network != "tcp") params.add("type=$network")
-        if (host.isNotEmpty()) params.add("host=$host")
-        if (path.isNotEmpty()) params.add("path=$path")
-        val query = if (params.isNotEmpty()) "?" + params.joinToString("&") else ""
-        return "vless://$id@$address:$port$query#${remarks}"
+        params.add("encryption=" + enc(encryption.ifEmpty { "none" }))
+        val sec = tls.ifEmpty { "none" }
+        params.add("security=$sec")
+        if (sni.isNotEmpty()) params.add("sni=" + enc(sni))
+        if (fingerprint.isNotEmpty()) params.add("fp=" + enc(fingerprint))
+        if (alpn.isNotEmpty()) params.add("alpn=" + enc(alpn))
+        if (flow.isNotEmpty()) params.add("flow=" + enc(flow))
+        if (publicKey.isNotEmpty()) params.add("pbk=" + enc(publicKey))
+        if (shortId.isNotEmpty()) params.add("sid=" + enc(shortId))
+        if (spiderX.isNotEmpty()) params.add("spx=" + enc(spiderX))
+        params.add("type=$network")
+        if (headerType.isNotEmpty()) params.add("headerType=" + enc(headerType))
+        if (host.isNotEmpty()) params.add("host=" + enc(host))
+        if (path.isNotEmpty()) params.add(if (network == "grpc") "serviceName=" + enc(path) else "path=" + enc(path))
+        if (network == "grpc" && mode.isNotEmpty()) params.add("mode=" + enc(mode))
+        if (allowInsecure) params.add("allowInsecure=1")
+        return "vless://$id@${hostPort()}?" + params.joinToString("&") + "#" + enc(remarks)
     }
 
     private fun toTrojanUri(): String {
         val params = mutableListOf<String>()
-        if (sni.isNotEmpty()) params.add("sni=$sni")
-        if (alpn.isNotEmpty()) params.add("alpn=$alpn")
-        if (fingerprint.isNotEmpty()) params.add("fp=$fingerprint")
-        if (network != "tcp") params.add("type=$network")
-        if (host.isNotEmpty()) params.add("host=$host")
-        if (path.isNotEmpty()) params.add("path=$path")
-        val query = if (params.isNotEmpty()) "?" + params.joinToString("&") else ""
-        return "trojan://$id@$address:$port$query#${remarks}"
+        if (sni.isNotEmpty()) params.add("sni=" + enc(sni))
+        if (alpn.isNotEmpty()) params.add("alpn=" + enc(alpn))
+        if (fingerprint.isNotEmpty()) params.add("fp=" + enc(fingerprint))
+        params.add("type=$network")
+        if (host.isNotEmpty()) params.add("host=" + enc(host))
+        if (path.isNotEmpty()) params.add(if (network == "grpc") "serviceName=" + enc(path) else "path=" + enc(path))
+        if (allowInsecure) params.add("allowInsecure=1")
+        return "trojan://" + enc(id) + "@${hostPort()}?" + params.joinToString("&") + "#" + enc(remarks)
     }
 
     private fun toShadowsocksUri(): String {
         val userInfo = android.util.Base64.encodeToString(
             "$protocol:$id".toByteArray(),
-            android.util.Base64.NO_WRAP
+            android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING or android.util.Base64.URL_SAFE
         )
-        return "ss://$userInfo@$address:$port#${remarks}"
+        return "ss://$userInfo@${hostPort()}#" + enc(remarks)
     }
 }

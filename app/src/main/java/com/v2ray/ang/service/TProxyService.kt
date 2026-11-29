@@ -1,9 +1,8 @@
 package com.v2ray.ang.service
 
 import android.util.Log
-import java.io.File
-import java.io.FileOutputStream
 
+/** JNI ke hev-socks5-tunnel. Nama paket/kelas harus tetap (terikat ke library native). */
 object TProxyService {
 
     private const val TAG = "TProxyService"
@@ -21,22 +20,16 @@ object TProxyService {
         System.loadLibrary("hev-socks5-tunnel")
     }
 
+    /** Melempar exception kalau gagal supaya service bisa menampilkan error. */
     fun start(configPath: String, fd: Int) {
-        try {
-            Log.d(TAG, "Starting hev-socks5-tunnel: config=$configPath, fd=$fd")
-            TProxyStartService(configPath, fd)
-            Log.d(TAG, "hev-socks5-tunnel started successfully")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start hev-socks5-tunnel", e)
-        }
+        TProxyStartService(configPath, fd)
     }
 
     fun stop() {
         try {
             TProxyStopService()
-            Log.d(TAG, "hev-socks5-tunnel stopped")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to stop hev-socks5-tunnel", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to stop hev-socks5-tunnel", t)
         }
     }
 }

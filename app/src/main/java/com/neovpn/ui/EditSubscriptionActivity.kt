@@ -79,21 +79,15 @@ class EditSubscriptionActivity : AppCompatActivity() {
             return
         }
 
-        val sub = SubscriptionItem(
-            guid = subGuid,
-            remarks = name,
-            url = url,
-            autoUpdate = switchAutoUpdate.isChecked,
-            serverCount = configs.size,
-            lastUpdate = System.currentTimeMillis()
-        )
-        MmkvManager.saveSubscription(sub)
-
-        // Update sub name in servers
-        configs.forEach { profile ->
-            profile.subid = subGuid
-            MmkvManager.updateServer(profile)
+        // Pertahankan lastUpdate/serverCount/enabled yang sudah ada (sebelumnya ditimpa).
+        val old = MmkvManager.getSubscriptionList().find { it.first == subGuid }?.second
+        val sub = (old ?: SubscriptionItem()).also {
+            it.guid = subGuid
+            it.remarks = name
+            it.url = url
+            it.autoUpdate = switchAutoUpdate.isChecked
         }
+        MmkvManager.saveSubscription(sub)
 
         Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
         setResult(RESULT_OK)

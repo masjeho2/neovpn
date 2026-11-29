@@ -7,12 +7,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.TextView
-import androidx.recyclerview.widget.RecyclerView
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.RecyclerView
 import com.neovpn.R
-import com.neovpn.dto.QuotaState
 import com.neovpn.dto.ProfileItem
+import com.neovpn.dto.QuotaState
+import com.neovpn.dto.SubscriptionItem
 import com.neovpn.handler.MmkvManager
 import com.neovpn.network.QuotaClient
 import com.neovpn.util.QuotaFormat
@@ -24,27 +25,49 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Daftar server berkelompok (per subscription).
+ * - Grup dikenali lewat GUID (bukan nama), jadi dua subscription bernama sama tidak bentrok.
+ * - Baris yang tersembunyi benar-benar dikeluarkan dari daftar (tidak lagi memakai view 0x0).
+ * - Data subscription/server terpilih di-cache saat updateData, bukan dibaca dari disk tiap bind.
+ */
 class ServerAdapter(
-    private val items: MutableList<Any>,
     private val onServerClick: (ProfileItem) -> Unit,
     private val onMoreClick: (ProfileItem) -> Unit,
-    private val onGroupClick: (String) -> Unit = {},
-    private val onRefreshGroup: (String) -> Unit = {},
-    private val scope: LifecycleOwner? = null,
+    private val onRefreshGroup: (String) -> Unit,
+    private val scope: LifecycleOwner,
+    private val appContext: android.content.Context,
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     companion object {
         const val TYPE_HEADER = 0
         const val TYPE_SERVER = 1
+        private const val MANUAL_KEY = "manual"
+        private const val QUOTA_STALE_MS = 60_000L
     }
 
-    private val expandedGroups = mutableSetOf<String>()
-    // Track ongoing quota fetch per subGuid → cancel kalau header re-bind sebelum selesai.
-    private val quotaJobs = mutableMapOf<String, Job>()
-    // Periodic quota refresh job — auto-update tiap 60 detik
+    private class Group(
+        val key: String,
+        val title: String,
+        val sub: SubscriptionItem?,
+        val servers: List<ProfileItem>,
+    )
+
+    private sealed class Row {
+        class Header(val group: Group) : Row()
+        class Server(val profile: ProfileItem) : Row()
+    }
+
+    private val groups = ArrayList<Group>()
+    private val rows = ArrayList<Row>()
+    private val expanded = HashSet<String>()
+    private val seenGroups = HashSet<String>()
+    private var selectedGuid: String? = null
+
+    private val quotaResults = HashMap<String, QuotaClient.Result>()
+    private val quotaFetchedAt = HashMap<String, Long>()
+    private val quotaJobs = HashMap<String, Job>()
     private var quotaPeriodicJob: Job? = null
-    // subGuid yang harus skip cache pada fetch berikutnya (tombol refresh)
-    private val pendingForceRefresh = mutableSetOf<String>()
 
     class HeaderViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val tvHeader: TextView = view.findViewById(R.id.tv_section_header)
@@ -64,142 +87,187 @@ class ServerAdapter(
         val viewActiveBar: View = view.findViewById(R.id.view_active_bar)
     }
 
-    override fun getItemViewType(position: Int): Int {
-        return if (items[position] is String) TYPE_HEADER else TYPE_SERVER
-    }
+    override fun getItemViewType(position: Int): Int =
+        if (rows[position] is Row.Header) TYPE_HEADER else TYPE_SERVER
+
+    override fun getItemCount(): Int = rows.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-        return when (viewType) {
-            TYPE_HEADER -> {
-                val view = LayoutInflater.from(parent.context).inflate(R.layout.item_section_header, parent, false)
-                HeaderViewHolder(view)
-            }
-            else -> {
-                val view = LayoutInflater.from(parent.context).inflate(R.layout.item_server, parent, false)
-                ServerViewHolder(view)
-            }
+        val inflater = LayoutInflater.from(parent.context)
+        return if (viewType == TYPE_HEADER) {
+            HeaderViewHolder(inflater.inflate(R.layout.item_section_header, parent, false))
+        } else {
+            ServerViewHolder(inflater.inflate(R.layout.item_server, parent, false))
         }
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-        when (holder) {
-            is HeaderViewHolder -> {
-                val groupName = items[position] as String
-                holder.tvHeader.text = groupName
-
-                // Check if this is a subscription group
-                val sub = MmkvManager.getSubscriptionList().find { it.second.remarks == groupName }
-
-                if (sub != null) {
-                    // Subscription group - show refresh and timestamp
-                    holder.btnRefresh.visibility = View.VISIBLE
-                    holder.tvTimestamp.visibility = View.VISIBLE
-
-                    holder.tvTimestamp.text = if (sub.second.lastUpdate > 0) {
-                        val sdf = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-                        holder.itemView.context.getString(
-                            R.string.updated_at,
-                            sdf.format(Date(sub.second.lastUpdate))
-                        )
-                    } else {
-                        holder.itemView.context.getString(R.string.updated_never)
-                    }
-
-                    holder.btnRefresh.setOnClickListener { onRefreshGroup(sub.first) }
-                    holder.tvHeader.setOnClickListener {
-                        val intent = Intent(holder.itemView.context, EditSubscriptionActivity::class.java)
-                        intent.putExtra("sub_guid", sub.first)
-                        holder.itemView.context.startActivity(intent)
-                    }
-
-                    // Quota (NEW): fetch async & bind ke tvQuota.
-                    // sub.second.url adalah URL lengkap subscription ("…/<UUID>/<user>/sub").
-                    bindQuotaToHeader(holder, sub.first, sub.second.url)
-                } else {
-                    // Manual servers group — tidak ada subscription URL, sembunyikan quota
-                    holder.btnRefresh.visibility = View.GONE
-                    holder.tvTimestamp.visibility = View.GONE
-                    holder.tvQuota.visibility = View.GONE
-                }
-
-                val isExpanded = expandedGroups.contains(groupName)
-                holder.btnExpand.animate().cancel()
-                holder.btnExpand.rotation = if (isExpanded) 0f else 270f
-                holder.btnExpand.setOnClickListener {
-                    val nowExpanded = expandedGroups.contains(groupName)
-                    if (nowExpanded) expandedGroups.remove(groupName) else expandedGroups.add(groupName)
-                    holder.btnExpand.animate()
-                        .rotation(if (nowExpanded) 270f else 0f)
-                        .setDuration(180)
-                        .start()
-                    notifyDataSetChanged()
-                }
-            }
-            is ServerViewHolder -> {
-                val server = items[position] as ProfileItem
-
-                // Check if parent group is expanded
-                val parentGroup = findParentGroup(position)
-                if (parentGroup != null && !expandedGroups.contains(parentGroup)) {
-                    holder.itemView.visibility = View.GONE
-                    holder.itemView.layoutParams = RecyclerView.LayoutParams(0, 0)
-                    return
-                } else {
-                    holder.itemView.visibility = View.VISIBLE
-                    holder.itemView.layoutParams = RecyclerView.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                }
-
-                // Protocol badge
-                val network = if (server.network.isNotEmpty()) " / ${server.network.uppercase()}" else ""
-                holder.tvProtocol.text = "${server.configType.desc}$network"
-                holder.tvProtocol.setBackgroundColor(getProtocolColor(server.configType.name))
-
-                holder.tvServerName.text = server.remarks
-                holder.tvServerAddress.text = "${server.address}:${server.port}"
-                holder.tvLatency.text = if (server.lastLatency > 0) "${server.lastLatency}ms" else "--"
-
-                val selectedGuid = MmkvManager.getSelectedServer()?.guid
-                val isActive = server.guid == selectedGuid
-                holder.tvActiveBadge.visibility = if (isActive) View.VISIBLE else View.GONE
-                holder.viewActiveBar.visibility = if (isActive) View.VISIBLE else View.GONE
-                holder.itemView.isSelected = isActive
-
-                if (isActive) {
-                    holder.tvServerName.setTextColor(holder.itemView.context.getColor(R.color.accent))
-                } else {
-                    holder.tvServerName.setTextColor(holder.itemView.context.getColor(R.color.text_primary))
-                }
-
-                holder.itemView.setOnClickListener { onServerClick(server) }
-                holder.btnMore.setOnClickListener { onMoreClick(server) }
-            }
+        when (val row = rows[position]) {
+            is Row.Header -> bindHeader(holder as HeaderViewHolder, row.group)
+            is Row.Server -> bindServer(holder as ServerViewHolder, row.profile)
         }
     }
 
-    private fun findParentGroup(position: Int): String? {
-        for (i in position downTo 0) {
-            if (items[i] is String) return items[i] as String
+    // ------------------------------------------------------------------ header
+
+    private fun bindHeader(holder: HeaderViewHolder, group: Group) {
+        val ctx = holder.itemView.context
+        holder.tvHeader.text = group.title
+        val sub = group.sub
+
+        if (sub != null) {
+            holder.btnRefresh.visibility = View.VISIBLE
+            holder.tvTimestamp.visibility = View.VISIBLE
+            holder.tvTimestamp.text = if (sub.lastUpdate > 0) {
+                val sdf = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                ctx.getString(R.string.updated_at, sdf.format(Date(sub.lastUpdate)))
+            } else {
+                ctx.getString(R.string.updated_never)
+            }
+            holder.btnRefresh.setOnClickListener { onRefreshGroup(sub.guid) }
+            holder.tvHeader.setOnClickListener {
+                val intent = Intent(ctx, EditSubscriptionActivity::class.java)
+                intent.putExtra("sub_guid", sub.guid)
+                ctx.startActivity(intent)
+            }
+            bindQuota(holder, group.key, sub.url)
+        } else {
+            holder.btnRefresh.visibility = View.GONE
+            holder.tvTimestamp.visibility = View.GONE
+            holder.tvQuota.visibility = View.GONE
+            holder.tvHeader.setOnClickListener(null)
         }
-        return null
+
+        val isExpanded = expanded.contains(group.key)
+        holder.btnExpand.rotation = if (isExpanded) 0f else 270f
+        val toggle = View.OnClickListener {
+            if (!expanded.remove(group.key)) expanded.add(group.key)
+            rebuildRows()
+            notifyDataSetChanged()
+        }
+        holder.btnExpand.setOnClickListener(toggle)
     }
 
-    override fun getItemCount(): Int = items.size
+    private fun bindQuota(holder: HeaderViewHolder, key: String, url: String) {
+        if (url.isBlank()) {
+            holder.tvQuota.visibility = View.GONE
+            return
+        }
+        val ctx = holder.itemView.context
+        val cached = quotaResults[key]
+        if (cached == null) {
+            holder.tvQuota.text = QuotaFormat.displayText(ctx, QuotaState.LOADING, null)
+            holder.tvQuota.setTextColor(ctx.getColor(QuotaFormat.colorRes(QuotaState.LOADING, null)))
+            holder.tvQuota.visibility = View.VISIBLE
+        } else if (cached.state == QuotaState.UNSUPPORTED) {
+            holder.tvQuota.visibility = View.GONE
+        } else {
+            holder.tvQuota.text = QuotaFormat.displayText(ctx, cached.state, cached.data)
+            holder.tvQuota.setTextColor(ctx.getColor(QuotaFormat.colorRes(cached.state, cached.data)))
+            holder.tvQuota.visibility = View.VISIBLE
+        }
 
-    /**
-     * Start periodic quota refresh — fetch ulang quota tiap 60 detik.
-     * Hanya aktif saat VPN connected; stop saat disconnected.
-     */
+        val age = System.currentTimeMillis() - (quotaFetchedAt[key] ?: 0L)
+        if (cached == null || age > QUOTA_STALE_MS) fetchQuota(key, url, force = false)
+    }
+
+    private fun fetchQuota(key: String, url: String, force: Boolean) {
+        if (quotaJobs[key]?.isActive == true && !force) return
+        quotaJobs[key]?.cancel()
+        quotaJobs[key] = scope.lifecycleScope.launch {
+            val result = QuotaClient.fetchQuota(appContext, url, forceRefresh = force)
+            quotaResults[key] = result
+            quotaFetchedAt[key] = System.currentTimeMillis()
+            val idx = rows.indexOfFirst { it is Row.Header && it.group.key == key }
+            if (idx >= 0) notifyItemChanged(idx)
+        }
+    }
+
+    // ------------------------------------------------------------------ server
+
+    private fun bindServer(holder: ServerViewHolder, server: ProfileItem) {
+        val ctx = holder.itemView.context
+
+        val network = if (server.network.isNotEmpty() && server.network != "tcp") " / ${server.network.uppercase()}" else ""
+        holder.tvProtocol.text = "${server.configType.desc}$network"
+        val bg = holder.tvProtocol.background
+        if (bg != null) bg.mutate().setTint(getProtocolColor(server.configType.name))
+        else holder.tvProtocol.setBackgroundColor(getProtocolColor(server.configType.name))
+
+        holder.tvServerName.text = server.remarks
+        holder.tvServerAddress.text = "${server.address}:${server.port}"
+
+        if (server.lastLatency > 0) {
+            holder.tvLatency.text = "${server.lastLatency} ms"
+            holder.tvLatency.setTextColor(
+                ctx.getColor(
+                    when {
+                        server.lastLatency < 200 -> R.color.status_connected
+                        server.lastLatency < 500 -> R.color.status_connecting
+                        else -> R.color.status_disconnected
+                    }
+                )
+            )
+        } else {
+            holder.tvLatency.text = "--"
+            holder.tvLatency.setTextColor(ctx.getColor(R.color.text_secondary))
+        }
+
+        val isActive = server.guid == selectedGuid
+        holder.tvActiveBadge.visibility = if (isActive) View.VISIBLE else View.GONE
+        holder.viewActiveBar.visibility = if (isActive) View.VISIBLE else View.GONE
+        holder.itemView.isSelected = isActive
+        holder.tvServerName.setTextColor(ctx.getColor(if (isActive) R.color.accent else R.color.text_primary))
+
+        holder.itemView.setOnClickListener { onServerClick(server) }
+        holder.btnMore.setOnClickListener { onMoreClick(server) }
+    }
+
+    // -------------------------------------------------------------------- data
+
+    fun updateData(servers: List<ProfileItem>) {
+        selectedGuid = MmkvManager.getSelectedServer()?.guid
+
+        val grouped = servers.groupBy { it.subid.ifEmpty { MANUAL_KEY } }
+        groups.clear()
+        // Semua subscription ditampilkan, meski kosong.
+        for ((guid, sub) in MmkvManager.getSubscriptionList()) {
+            groups.add(Group(guid, sub.remarks, sub, grouped[guid] ?: emptyList()))
+        }
+        val manual = grouped[MANUAL_KEY] ?: emptyList()
+        if (manual.isNotEmpty()) groups.add(Group(MANUAL_KEY, "Manual Servers", null, manual))
+
+        // Grup baru terbuka secara default; pilihan user pada grup lama dipertahankan.
+        for (g in groups) if (seenGroups.add(g.key)) expanded.add(g.key)
+
+        val liveKeys = groups.map { it.key }.toSet()
+        quotaResults.keys.retainAll(liveKeys)
+        quotaFetchedAt.keys.retainAll(liveKeys)
+
+        rebuildRows()
+        notifyDataSetChanged()
+    }
+
+    private fun rebuildRows() {
+        rows.clear()
+        for (g in groups) {
+            rows.add(Row.Header(g))
+            if (expanded.contains(g.key)) g.servers.forEach { rows.add(Row.Server(it)) }
+        }
+    }
+
+    // ------------------------------------------------------------------- quota
+
+    /** Segarkan kuota tiap 60 detik selama VPN tersambung (hanya header yang berubah). */
     fun startPeriodicQuotaRefresh() {
         if (quotaPeriodicJob?.isActive == true) return
-        val s = scope ?: return
-        quotaPeriodicJob = s.lifecycleScope.launch {
+        quotaPeriodicJob = scope.lifecycleScope.launch {
             while (isActive) {
                 delay(60_000L)
-                android.util.Log.d("ServerAdapter", "periodicQuotaRefresh: rebind all headers")
-                notifyDataSetChanged()
+                groups.forEach { g ->
+                    val url = g.sub?.url
+                    if (!url.isNullOrBlank()) fetchQuota(g.key, url, force = false)
+                }
             }
         }
     }
@@ -209,108 +277,18 @@ class ServerAdapter(
         quotaPeriodicJob = null
     }
 
-    /**
-     * Force refresh quota untuk subscription tertentu.
-     * Dipanggil saat user tekan tombol refresh di header.
-     * Invalidate cache + cancel job lama; rebind berikutnya fetch dari network.
-     */
+    /** Dipanggil tombol refresh di header: abaikan cache. */
     fun forceRefreshQuota(subGuid: String) {
-        quotaJobs[subGuid]?.cancel()
-        pendingForceRefresh.add(subGuid)
-        val url = MmkvManager.getSubscriptionList().find { it.first == subGuid }?.second?.url
-        if (!url.isNullOrBlank()) QuotaClient.invalidateForUrl(url)
-        android.util.Log.d("ServerAdapter", "forceRefreshQuota: subGuid=$subGuid")
-        notifyDataSetChanged()
+        val url = groups.firstOrNull { it.key == subGuid }?.sub?.url ?: return
+        fetchQuota(subGuid, url, force = true)
     }
 
-    fun updateData(servers: List<ProfileItem>) {
-        items.clear()
-
-        // Group servers by subscription
-        val grouped = servers.groupBy { it.subid.ifEmpty { "manual" } }
-
-        // Always show ALL subscriptions (even with 0 servers)
-        val allSubs = MmkvManager.getSubscriptionList()
-        for ((subGuid, subItem) in allSubs) {
-            val subServers = grouped[subGuid] ?: emptyList()
-            expandedGroups.add(subItem.remarks)
-            items.add(subItem.remarks)
-            items.addAll(subServers)
-        }
-
-        // Show manual servers (only if has servers)
-        val manualServers = grouped["manual"] ?: emptyList()
-        if (manualServers.isNotEmpty()) {
-            items.add("Manual Servers")
-            items.addAll(manualServers)
-        }
-
-        notifyDataSetChanged()
-    }
-
-    /**
-     * Fetch quota async & bind ke `holder.tvQuota`.
-     * - Cancel job sebelumnya untuk subGuid yang sama (kalau sedang fetch).
-     * - UNSUPPORTED (URL subscription tidak sesuai pola /quota) → sembunyikan tvQuota.
-     */
-    private fun bindQuotaToHeader(holder: HeaderViewHolder, subGuid: String, subscriptionUrl: String) {
-        if (subscriptionUrl.isBlank()) {
-            holder.tvQuota.visibility = View.GONE
-            return
-        }
-
-        quotaJobs[subGuid]?.cancel()
-        val s = scope
-        if (s == null) {
-            holder.tvQuota.visibility = View.GONE
-            return
-        }
-
-        val ctx = holder.itemView.context
-        holder.tvQuota.text = QuotaFormat.displayText(ctx, QuotaState.LOADING, null)
-        holder.tvQuota.setTextColor(ctx.getColor(QuotaFormat.colorRes(QuotaState.LOADING, null)))
-        holder.tvQuota.visibility = View.VISIBLE
-
-        val force = pendingForceRefresh.remove(subGuid)
-        val job = s.lifecycleScope.launch {
-            val appCtx = holder.itemView.context.applicationContext
-            val r = QuotaClient.fetchQuota(appCtx, subscriptionUrl, forceRefresh = force)
-            android.util.Log.d("ServerAdapter", "bindQuotaToHeader subGuid=$subGuid state=${r.state}")
-            val pos = holder.bindingAdapterPosition
-            if (pos == RecyclerView.NO_POSITION || pos >= items.size) return@launch
-
-            when (r.state) {
-                QuotaState.UNSUPPORTED -> {
-                    holder.tvQuota.visibility = View.GONE
-                }
-                else -> {
-                    val bindCtx = holder.itemView.context
-                    holder.tvQuota.text = QuotaFormat.displayText(bindCtx, r.state, r.data)
-                    holder.tvQuota.setTextColor(bindCtx.getColor(QuotaFormat.colorRes(r.state, r.data)))
-                    holder.tvQuota.visibility = View.VISIBLE
-                }
-            }
-        }
-        quotaJobs[subGuid] = job
-    }
-
-    fun toggleGroup(groupName: String) {
-        if (expandedGroups.contains(groupName)) {
-            expandedGroups.remove(groupName)
-        } else {
-            expandedGroups.add(groupName)
-        }
-        notifyDataSetChanged()
-    }
-
-    private fun getProtocolColor(protocol: String): Int {
-        return when (protocol) {
-            "VMESS" -> Color.parseColor("#7C4DFF")
-            "VLESS" -> Color.parseColor("#00BCD4")
-            "TROJAN" -> Color.parseColor("#FF6E40")
-            "SHADOWSOCKS" -> Color.parseColor("#69F0AE")
-            "HYSTERIA2" -> Color.parseColor("#FF5252")
-            else -> Color.parseColor("#6C63FF")
-        }
+    private fun getProtocolColor(protocol: String): Int = when (protocol) {
+        "VMESS" -> Color.parseColor("#7C4DFF")
+        "VLESS" -> Color.parseColor("#00BCD4")
+        "TROJAN" -> Color.parseColor("#FF6E40")
+        "SHADOWSOCKS" -> Color.parseColor("#2EAD73")
+        "HYSTERIA2" -> Color.parseColor("#FF5252")
+        else -> Color.parseColor("#6C63FF")
     }
 }

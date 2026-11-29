@@ -36,7 +36,7 @@ object QuotaClient {
 
     /** Cache storage terpisah agar tidak polusi MAIN/SUB storage. */
     private val cacheStorage: MMKV? by lazy {
-        MMKV.mmkvWithID(HEADER_CACHE_NS, MMKV.MULTI_PROCESS_MODE)
+        MMKV.mmkvWithID(HEADER_CACHE_NS, MMKV.SINGLE_PROCESS_MODE)
     }
 
     /** Shared client OkHttp. Timeout 6 detik — quota endpoint harus cepat. */

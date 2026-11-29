@@ -15,3 +15,8 @@ local.properties
 *.aab
 *.jks
 *.keystore
+*.jks
+local.properties
+build/
+.gradle/
+*.apk

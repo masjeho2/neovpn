@@ -8,6 +8,8 @@ import android.content.IntentFilter
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.view.Menu
@@ -29,7 +31,15 @@ import com.google.android.material.navigation.NavigationView
 import com.neovpn.R
 import com.neovpn.dto.ProfileItem
 import com.neovpn.fmt.ConfigParser
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.neovpn.handler.MmkvManager
+import com.neovpn.handler.SettingsManager
+import com.neovpn.network.SubscriptionFetcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.neovpn.service.NeoVpnService
 
 class MainActivity : AppCompatActivity() {
@@ -46,6 +56,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNoServers: TextView
     private lateinit var navView: NavigationView
 
+    private val notifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* opsional */ }
+
     private var serverAdapter: ServerAdapter? = null
     private val handler = Handler(Looper.getMainLooper())
     private var vpnState = "disconnected"
@@ -53,8 +66,12 @@ class MainActivity : AppCompatActivity() {
 
     private val vpnReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            vpnState = intent.getStringExtra("state") ?: "disconnected"
+            vpnState = intent.getStringExtra(NeoVpnService.EXTRA_STATE) ?: "disconnected"
+            val error = intent.getStringExtra(NeoVpnService.EXTRA_ERROR)
             handler.post {
+                if (vpnState == "disconnected" && !error.isNullOrEmpty()) {
+                    Toast.makeText(this@MainActivity, error, Toast.LENGTH_LONG).show()
+                }
                 updateUI()
                 // Toggle periodic quota refresh sesuai VPN state
                 if (vpnState == "connected") {
@@ -70,6 +87,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        requestNotificationPermissionIfNeeded()
         initViews()
         setupToolbar()
         setupDrawer()
@@ -85,13 +103,44 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Sync state from service
-        vpnState = if (NeoVpnService.isRunning) "connected" else "disconnected"
+        vpnState = when {
+            NeoVpnService.isRunning -> "connected"
+            NeoVpnService.isConnecting -> "connecting"
+            else -> "disconnected"
+        }
         updateUI()
         loadServers()
 
         // Start periodic quota refresh jika VPN sudah connected saat boot
         if (vpnState == "connected") {
             serverAdapter?.startPeriodicQuotaRefresh()
+        }
+        autoUpdateSubscriptionsIfNeeded()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            try { notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS) } catch (_: Exception) {}
+        }
+    }
+
+    /** Auto-update subscription (pengaturan "Auto update") sekali saat app dibuka. */
+    private fun autoUpdateSubscriptionsIfNeeded() {
+        if (!SettingsManager.isAutoUpdateSub()) return
+        val intervalMs = SettingsManager.getAutoUpdateInterval() * 60_000L
+        val now = System.currentTimeMillis()
+        val due = MmkvManager.getSubscriptionList().map { it.second }
+            .filter { it.url.isNotBlank() && it.enabled && now - it.lastUpdate > intervalMs }
+        if (due.isEmpty()) return
+        lifecycleScope.launch {
+            var changed = false
+            for (sub in due) {
+                try { SubscriptionFetcher.refresh(applicationContext, sub); changed = true } catch (_: Exception) {}
+            }
+            if (changed) loadServers()
         }
     }
 
@@ -176,63 +225,43 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupRecyclerView() {
         serverAdapter = ServerAdapter(
-            mutableListOf(),
             onServerClick = { profile -> selectServer(profile) },
             onMoreClick = { profile -> showServerOptions(profile) },
             onRefreshGroup = { subGuid -> refreshSubscription(subGuid) },
-            scope = this
+            scope = this,
+            appContext = applicationContext
         )
         rvServers.layoutManager = LinearLayoutManager(this)
+        rvServers.setHasFixedSize(false)
+        rvServers.itemAnimator = null // hemat CPU di HP lama
         rvServers.adapter = serverAdapter
-
-        // Start periodic quota refresh jika VPN sudah connected saat boot
-        if (vpnState == "connected") {
-            serverAdapter?.startPeriodicQuotaRefresh()
-        }
     }
 
     private fun refreshSubscription(subGuid: String) {
         val sub = MmkvManager.getSubscriptionList().find { it.first == subGuid }?.second ?: return
         Toast.makeText(this, "Updating ${sub.remarks}...", Toast.LENGTH_SHORT).show()
-
-        // Force refresh quota juga (invalidate cache + fetch baru)
         serverAdapter?.forceRefreshQuota(subGuid)
 
-        Thread {
+        lifecycleScope.launch {
             try {
-                val conn = java.net.URL(sub.url).openConnection()
-                conn.setRequestProperty("User-Agent", "v2rayNG")
-                conn.connectTimeout = 15000
-                conn.readTimeout = 15000
-                val content = conn.getInputStream().bufferedReader().readText()
-
-                MmkvManager.removeServersBySubId(subGuid)
-
-                val profiles = ConfigParser.parseBase64Content(content)
-                profiles.forEach { it.subid = subGuid }
-                sub.serverCount = profiles.size
-                sub.lastUpdate = System.currentTimeMillis()
-                MmkvManager.saveSubscription(sub)
-                profiles.forEach { MmkvManager.addServer(it) }
-
-                runOnUiThread {
-                    loadServers()
-                    Toast.makeText(this, "Updated: ${profiles.size} servers", Toast.LENGTH_SHORT).show()
-                }
+                val count = SubscriptionFetcher.refresh(applicationContext, sub)
+                loadServers()
+                Toast.makeText(this@MainActivity, "Updated: $count servers", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+                Toast.makeText(this@MainActivity, "Failed: ${e.message}", Toast.LENGTH_SHORT).show()
             }
-        }.start()
+        }
     }
 
     private fun setupButtons() {
         btnConnect.setOnClickListener {
-            if (NeoVpnService.isRunning) {
-                stopVpn()
-            } else {
-                startVpn()
+            when {
+                NeoVpnService.isConnecting -> {
+                    // Masih connecting — jangan spam start, tunjukkan feedback
+                    Toast.makeText(this, "Connecting, wait...", Toast.LENGTH_SHORT).show()
+                }
+                NeoVpnService.isRunning -> stopVpn()
+                else -> startVpn()
             }
         }
 
@@ -291,11 +320,9 @@ class MainActivity : AppCompatActivity() {
     private fun startSpeedMonitor() {
         if (!com.neovpn.handler.SettingsManager.isShowSpeed()) return
         speedMonitor?.stop()
-        speedMonitor = com.neovpn.util.SpeedMonitor { up, down, totalUp, totalDown ->
-            handler.post {
-                tvUpload.text = com.neovpn.util.SpeedMonitor.formatSpeed(up)
-                tvDownload.text = com.neovpn.util.SpeedMonitor.formatSpeed(down)
-            }
+        speedMonitor = com.neovpn.util.SpeedMonitor { up, down, _, _ ->
+            tvUpload.text = com.neovpn.util.SpeedMonitor.formatSpeed(up)
+            tvDownload.text = com.neovpn.util.SpeedMonitor.formatSpeed(down)
         }
         speedMonitor?.start()
     }
@@ -310,7 +337,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopVpn() {
         val intent = Intent(this, NeoVpnService::class.java)
         intent.action = NeoVpnService.ACTION_STOP
-        startService(intent)
+        try { startService(intent) } catch (_: Exception) {}
     }
 
     private fun startVpnService() {
@@ -326,8 +353,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectServer(profile: ProfileItem) {
+        val previous = MmkvManager.getSelectedServer()?.guid
         MmkvManager.setSelectedServer(profile.guid)
         loadServers()
+        // VPN sedang aktif dan server berbeda -> langsung sambung ulang ke server baru.
+        if (previous != profile.guid && NeoVpnService.reconnectIfActive(this)) {
+            vpnState = "connecting"
+            Toast.makeText(this, "Switching to ${profile.remarks}...", Toast.LENGTH_SHORT).show()
+        }
         updateUI()
     }
 
@@ -349,20 +382,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun testLatency(profile: ProfileItem) {
         Toast.makeText(this, "Testing latency...", Toast.LENGTH_SHORT).show()
-        Thread {
-            try {
-                val url = com.neovpn.handler.SettingsManager.getDelayTestUrl()
-                val latency = com.neovpn.handler.XrayController.measureDelay(url)
-                runOnUiThread {
-                    profile.lastLatency = latency.toInt()
-                    MmkvManager.updateServer(profile)
-                    loadServers()
-                    Toast.makeText(this, "Latency: ${latency}ms", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                runOnUiThread { Toast.makeText(this, "Test failed", Toast.LENGTH_SHORT).show() }
+        lifecycleScope.launch {
+            val ms = withContext(Dispatchers.IO) { tcpPing(profile.address, profile.port) }
+            if (ms > 0) {
+                profile.lastLatency = ms
+                MmkvManager.updateServer(profile)
+                loadServers()
+                Toast.makeText(this@MainActivity, "Latency: ${ms}ms", Toast.LENGTH_SHORT).show()
+            } else {
+                profile.lastLatency = 0
+                MmkvManager.updateServer(profile)
+                loadServers()
+                Toast.makeText(this@MainActivity, "Timeout / tidak terjangkau", Toast.LENGTH_SHORT).show()
             }
-        }.start()
+        }
+    }
+
+    /** Waktu handshake TCP ke server (ms); 0 kalau gagal. Aplikasi ini dikecualikan dari VPN, jadi akurat. */
+    private fun tcpPing(host: String, port: Int): Int {
+        return try {
+            val start = System.nanoTime()
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress(host, port), 4000)
+            }
+            ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+        } catch (e: Exception) {
+            0
+        }
     }
 
     private fun editServer(profile: ProfileItem) {
@@ -389,14 +435,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteServer(profile: ProfileItem) {
+        val doDelete = {
+            MmkvManager.removeServer(profile.guid)
+            loadServers()
+            updateUI()
+        }
+        if (!SettingsManager.isConfirmRemove()) { doDelete(); return }
         AlertDialog.Builder(this)
             .setTitle("Delete Server")
             .setMessage("Delete ${profile.remarks}?")
-            .setPositiveButton("Delete") { _, _ ->
-                MmkvManager.removeServer(profile.guid)
-                loadServers()
-                updateUI()
-            }
+            .setPositiveButton("Delete") { _, _ -> doDelete() }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -404,72 +452,62 @@ class MainActivity : AppCompatActivity() {
     private fun importFromClipboard() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val clip = clipboard.primaryClip
-        if (clip != null && clip.itemCount > 0) {
-            val text = clip.getItemAt(0).text?.toString() ?: ""
-            if (text.isNotEmpty()) {
-                // Check if it's a subscription URL (http/https with path segments)
-                if (text.trim().startsWith("http") && !ConfigParser.isConfigUri(text.trim())) {
-                    importSubscriptionFromUrl(text.trim())
-                } else {
-                    // Try as server config
-                    val profile = ConfigParser.parse(text)
-                    if (profile != null) {
-                        MmkvManager.addServer(profile)
-                        loadServers()
-                        updateUI()
-                        Toast.makeText(this, "Imported: ${profile.remarks}", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(this, "Invalid config", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        } else {
+        val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString().orEmpty() else ""
+        if (text.isBlank()) {
             Toast.makeText(this, "Clipboard empty", Toast.LENGTH_SHORT).show()
+            return
         }
+        importText(text)
+    }
+
+    /** Terima URL subscription, satu/banyak URI server (satu per baris), atau konten base64. */
+    private fun importText(raw: String) {
+        val text = raw.trim()
+        if (text.startsWith("http", true) && !ConfigParser.isConfigUri(text)) {
+            importSubscriptionFromUrl(text)
+            return
+        }
+        val profiles = ConfigParser.parseBase64Content(text)
+        if (profiles.isEmpty()) {
+            Toast.makeText(this, "Invalid config", Toast.LENGTH_SHORT).show()
+            return
+        }
+        MmkvManager.addServers(profiles)
+        loadServers()
+        updateUI()
+        Toast.makeText(
+            this,
+            if (profiles.size == 1) "Imported: ${profiles[0].remarks}" else "Imported ${profiles.size} servers",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun importSubscriptionFromUrl(url: String) {
-        // Extract name from last path segment
-        val name = try {
-            val path = java.net.URL(url).path
-            path.substringAfterLast('/').ifEmpty { "Sub ${System.currentTimeMillis() % 10000}" }
-        } catch (e: Exception) {
-            "Sub ${System.currentTimeMillis() % 10000}"
-        }
+        // Hindari duplikat URL yang sama.
+        val existing = MmkvManager.getSubscriptionList().map { it.second }.firstOrNull { it.url == url }
+        val sub = existing ?: com.neovpn.dto.SubscriptionItem(
+            remarks = SubscriptionFetcher.uniqueName(SubscriptionFetcher.nameFromUrl(url)),
+            url = url
+        )
+        Toast.makeText(this, "Adding subscription: ${sub.remarks}", Toast.LENGTH_SHORT).show()
 
-        Toast.makeText(this, "Adding subscription: $name", Toast.LENGTH_SHORT).show()
-        Thread {
+        lifecycleScope.launch {
             try {
-                val conn = java.net.URL(url).openConnection()
-                conn.setRequestProperty("User-Agent", "v2rayNG")
-                conn.connectTimeout = 15000
-                conn.readTimeout = 15000
-                val content = conn.getInputStream().bufferedReader().readText()
-
-                val sub = com.neovpn.dto.SubscriptionItem(remarks = name, url = url)
-
-                // Save subscription FIRST to generate GUID
-                MmkvManager.saveSubscription(sub)
-
-                val profiles = ConfigParser.parseBase64Content(content)
-                profiles.forEach { it.subid = sub.guid }
-                sub.serverCount = profiles.size
-                sub.lastUpdate = System.currentTimeMillis()
-
-                MmkvManager.saveSubscription(sub) // Update with server count
-                profiles.forEach { MmkvManager.addServer(it) }
-
-                runOnUiThread {
-                    loadServers()
-                    updateUI()
-                    Toast.makeText(this, "Imported ${profiles.size} servers from $name", Toast.LENGTH_SHORT).show()
+                if (existing == null) MmkvManager.saveSubscription(sub) // buat GUID dulu
+                val count = try {
+                    SubscriptionFetcher.refresh(applicationContext, sub)
+                } catch (e: Exception) {
+                    // Gagal: jangan tinggalkan subscription kosong yang baru dibuat.
+                    if (existing == null) MmkvManager.removeSubscription(sub.guid)
+                    throw e
                 }
+                loadServers()
+                updateUI()
+                Toast.makeText(this@MainActivity, "Imported $count servers from ${sub.remarks}", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+                Toast.makeText(this@MainActivity, "Failed: ${e.message}", Toast.LENGTH_SHORT).show()
             }
-        }.start()
+        }
     }
 
     private fun showImportDialog() {
@@ -520,6 +558,7 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.background.mutate().setTint(getColor(R.color.status_chip_on))
                 connectButtonBg.setBackgroundResource(R.drawable.circle_button_bg_connected)
                 tvServerName.text = selectedServer?.remarks ?: "Unknown"
+                tvServerName.setTextColor(getColor(R.color.text_primary))
                 startConnectPulse()
                 if (speedMonitor == null) startSpeedMonitor()
             }
@@ -530,6 +569,7 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.background.mutate().setTint(getColor(R.color.status_chip_wait))
                 connectButtonBg.setBackgroundResource(R.drawable.circle_button_bg_connecting)
                 tvServerName.text = selectedServer?.remarks ?: "Unknown"
+                tvServerName.setTextColor(getColor(R.color.text_primary))
                 stopConnectPulse()
             }
             else -> {
@@ -539,6 +579,7 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.background.mutate().setTint(getColor(R.color.status_chip_off))
                 connectButtonBg.setBackgroundResource(R.drawable.circle_button_bg)
                 tvServerName.text = selectedServer?.remarks ?: "No server selected"
+                tvServerName.setTextColor(getColor(R.color.text_secondary))
                 stopConnectPulse()
                 stopSpeedMonitor()
             }
@@ -586,25 +627,8 @@ class MainActivity : AppCompatActivity() {
             }
             1001 -> {
                 if (resultCode == Activity.RESULT_OK) {
-                    val config = data?.getStringExtra("config") ?: ""
-                    val trimmed = config.trim()
-                    if (trimmed.isNotEmpty()) {
-                        // Check if it's a subscription URL
-                        if (trimmed.startsWith("http") && !ConfigParser.isConfigUri(trimmed)) {
-                            importSubscriptionFromUrl(trimmed)
-                        } else {
-                            // Try as server config
-                            val profile = ConfigParser.parse(trimmed)
-                            if (profile != null) {
-                                MmkvManager.addServer(profile)
-                                loadServers()
-                                updateUI()
-                                Toast.makeText(this, "Imported: ${profile.remarks}", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(this, "Invalid config", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
+                    val config = data?.getStringExtra("config")?.trim().orEmpty()
+                    if (config.isNotEmpty()) importText(config)
                 }
             }
         }
@@ -613,7 +637,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // Sync state from service
-        vpnState = if (NeoVpnService.isRunning) "connected" else "disconnected"
+        vpnState = when {
+            NeoVpnService.isRunning -> "connected"
+            NeoVpnService.isConnecting -> "connecting"
+            else -> "disconnected"
+        }
         loadServers()
         updateUI()
     }

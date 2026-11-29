@@ -170,10 +170,18 @@ class AddServerActivity : AppCompatActivity() {
     private fun saveServer() {
         val name = etServerName.text.toString().trim()
         val address = etAddress.text.toString().trim()
-        val port = etPort.text.toString().trim().toIntOrNull() ?: 443
         if (name.isEmpty() || address.isEmpty()) { Toast.makeText(this, "Fill name & address", Toast.LENGTH_SHORT).show(); return }
+        val port = etPort.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        if (port == null) { Toast.makeText(this, "Port tidak valid (1-65535)", Toast.LENGTH_SHORT).show(); return }
 
-        val profile = ProfileItem(guid = editingGuid ?: "", remarks = name, address = address, port = port)
+        // Saat edit, mulai dari data lama agar subid, alterId, Reality, latensi, dll. tidak hilang.
+        val existing = editingGuid?.let { MmkvManager.decodeServerConfig(it) }
+        val profile = (existing ?: ProfileItem()).also {
+            it.guid = editingGuid ?: ""
+            it.remarks = name
+            it.address = address
+            it.port = port
+        }
 
         when (spProtocol.selectedItemPosition) {
             0 -> {
@@ -202,7 +210,7 @@ class AddServerActivity : AppCompatActivity() {
         profile.host = etHost.text.toString().trim()
         profile.path = etPath.text.toString().trim()
         profile.mode = spGrpcMode.selectedItem.toString()
-        profile.tls = "tls"
+        if (existing == null) profile.tls = "tls"
         profile.sni = etSni.text.toString().trim()
         profile.fingerprint = spFingerprint.selectedItem.toString()
         profile.alpn = spAlpn.selectedItem.toString()

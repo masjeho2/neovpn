@@ -15,37 +15,37 @@
     <color name="status_connecting">#FFD740</color>
     
     <!-- Background Colors -->
-    <color name="bg_dark">#0D1117</color>
-    <color name="bg_card">#161B22</color>
-    <color name="bg_card_elevated">#21262D</color>
+    <color name="bg_dark">#0A0E14</color>
+    <color name="bg_card">#121821</color>
+    <color name="bg_card_elevated">#1A222D</color>
     
     <!-- Text Colors -->
     <color name="text_primary">#FFFFFF</color>
-    <color name="text_secondary">#8B949E</color>
-    <color name="text_hint">#484F58</color>
+    <color name="text_secondary">#9AA6B2</color>
+    <color name="text_hint">#56606B</color>
     
     <!-- Server Card Colors -->
-    <color name="server_card_bg">#1C2128</color>
-    <color name="server_card_selected">#2D333B</color>
+    <color name="server_card_bg">#151C26</color>
+    <color name="server_card_selected">#14252F</color>
     
     <!-- Protocol Colors -->
     <color name="protocol_vmess">#7C4DFF</color>
     <color name="protocol_vless">#00BCD4</color>
     <color name="protocol_trojan">#FF6E40</color>
-    <color name="protocol_shadowsocks">#69F0AE</color>
+    <color name="protocol_shadowsocks">#2EAD73</color>
     
     <!-- Gradient Colors -->
     <color name="gradient_start">#6C63FF</color>
     <color name="gradient_end">#00D9FF</color>
     
     <!-- Material Design -->
-    <color name="colorSurface">#0D1117</color>
+    <color name="colorSurface">#0A0E14</color>
     <color name="colorOnSurface">#FFFFFF</color>
-    <color name="colorSurfaceVariant">#161B22</color>
+    <color name="colorSurfaceVariant">#121821</color>
 
     <!-- Glass / motion -->
-    <color name="glass_stroke">#22FFFFFF</color>
-    <color name="glass_fill">#141C2128</color>
+    <color name="glass_stroke">#1FFFFFFF</color>
+    <color name="glass_fill">#14151C26</color>
     <color name="accent_12">#1F00D9FF</color>
     <color name="accent_24">#3D00D9FF</color>
     <color name="nav_selected_bg">#2400D9FF</color>
@@ -53,4 +53,8 @@
     <color name="status_chip_off">#26FF5252</color>
     <color name="status_chip_on">#2600E676</color>
     <color name="status_chip_wait">#26FFD740</color>
+
+    <!-- Glow -->
+    <color name="glow_accent">#2600D9FF</color>
+    <color name="glow_connected">#2600E676</color>
 </resources>

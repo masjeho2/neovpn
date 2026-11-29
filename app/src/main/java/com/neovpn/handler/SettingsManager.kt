@@ -42,7 +42,11 @@ object SettingsManager {
 
     // Subscription
     fun isAutoUpdateSub() = bool("pref_auto_update_sub", false)
-    fun getAutoUpdateInterval() = int("pref_auto_update_interval", 1440)
+    fun getAutoUpdateInterval(): Int {
+        // Disimpan sebagai String oleh EditTextPreference
+        val v = str("pref_auto_update_interval", "1440").toIntOrNull() ?: 1440
+        return if (v < 15) 15 else v
+    }
 
     // UI
     fun isShowSpeed() = bool("pref_show_speed", true)
@@ -52,6 +56,6 @@ object SettingsManager {
     // Advanced
     fun getDelayTestUrl() = str("pref_delay_test_url", "http://www.gstatic.com/generate_204")
 
-    // Allow Insecure (always ON default)
+    // Allow Insecure (default ON)
     fun isAllowInsecure() = bool("pref_allow_insecure", true)
 }

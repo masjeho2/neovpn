@@ -19,7 +19,10 @@ import com.neovpn.R
 import com.neovpn.dto.ProfileItem
 import com.neovpn.dto.SubscriptionItem
 import com.neovpn.fmt.ConfigParser
+import androidx.lifecycle.lifecycleScope
 import com.neovpn.handler.MmkvManager
+import com.neovpn.network.SubscriptionFetcher
+import kotlinx.coroutines.launch
 
 class SubscriptionActivity : AppCompatActivity() {
 
@@ -67,27 +70,34 @@ class SubscriptionActivity : AppCompatActivity() {
     private fun importFromClipboard() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = clipboard.primaryClip
-        if (clip != null && clip.itemCount > 0) {
-            val text = clip.getItemAt(0).text?.toString() ?: ""
-            if (text.isNotEmpty() && text.startsWith("http")) {
-                val name = "Sub ${System.currentTimeMillis() % 10000}"
-                val sub = SubscriptionItem(remarks = name, url = text)
-                MmkvManager.saveSubscription(sub)
-                Toast.makeText(this, "Subscription added", Toast.LENGTH_SHORT).show()
-                loadSubscriptions()
-            } else if (text.isNotEmpty()) {
-                // Try to parse as config list
+        val text = (if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString().orEmpty() else "").trim()
+        when {
+            text.isEmpty() -> Toast.makeText(this, "Clipboard empty", Toast.LENGTH_SHORT).show()
+            text.startsWith("http", true) && !ConfigParser.isConfigUri(text) -> addSubscription(
+                SubscriptionFetcher.uniqueName(SubscriptionFetcher.nameFromUrl(text)), text
+            )
+            else -> {
                 val configs = ConfigParser.parseBase64Content(text)
                 if (configs.isNotEmpty()) {
-                    configs.forEach { MmkvManager.addServer(it) }
+                    MmkvManager.addServers(configs)
                     Toast.makeText(this, "Imported ${configs.size} servers", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, "Invalid content", Toast.LENGTH_SHORT).show()
                 }
             }
-        } else {
-            Toast.makeText(this, "Clipboard empty", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun addSubscription(name: String, url: String) {
+        val existing = MmkvManager.getSubscriptionList().map { it.second }.firstOrNull { it.url == url }
+        if (existing != null) {
+            Toast.makeText(this, "Subscription sudah ada: ${existing.remarks}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sub = SubscriptionItem(remarks = name, url = url)
+        MmkvManager.saveSubscription(sub)
+        loadSubscriptions()
+        updateSubscription(sub)
     }
 
     private fun showAddSubDialog() {
@@ -102,9 +112,7 @@ class SubscriptionActivity : AppCompatActivity() {
                 val name = etName.text.toString().trim()
                 val url = etUrl.text.toString().trim()
                 if (name.isNotEmpty() && url.isNotEmpty()) {
-                    val sub = SubscriptionItem(remarks = name, url = url)
-                    MmkvManager.saveSubscription(sub)
-                    updateSubscription(sub)
+                    addSubscription(SubscriptionFetcher.uniqueName(name), url)
                 } else {
                     Toast.makeText(this, "Fill all fields", Toast.LENGTH_SHORT).show()
                 }
@@ -115,39 +123,15 @@ class SubscriptionActivity : AppCompatActivity() {
 
     private fun updateSubscription(sub: SubscriptionItem) {
         Toast.makeText(this, "Updating ${sub.remarks}...", Toast.LENGTH_SHORT).show()
-        Thread {
+        lifecycleScope.launch {
             try {
-                val url = java.net.URL(sub.url)
-                val connection = url.openConnection()
-                connection.setRequestProperty("User-Agent", "v2rayNG")
-                connection.connectTimeout = 15000
-                connection.readTimeout = 15000
-                val content = connection.getInputStream().bufferedReader().readText()
-
-                // Remove old servers from this subscription first
-                MmkvManager.removeServersBySubId(sub.guid)
-
-                // Parse and add new servers
-                val profiles = ConfigParser.parseBase64Content(content)
-                profiles.forEach { profile ->
-                    profile.subid = sub.guid
-                    MmkvManager.addServer(profile)
-                }
-
-                sub.serverCount = profiles.size
-                sub.lastUpdate = System.currentTimeMillis()
-                MmkvManager.saveSubscription(sub)
-
-                runOnUiThread {
-                    Toast.makeText(this, "Updated: ${profiles.size} servers", Toast.LENGTH_SHORT).show()
-                    loadSubscriptions()
-                }
+                val count = SubscriptionFetcher.refresh(applicationContext, sub)
+                Toast.makeText(this@SubscriptionActivity, "Updated: $count servers", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+                Toast.makeText(this@SubscriptionActivity, "Failed: ${e.message}", Toast.LENGTH_SHORT).show()
             }
-        }.start()
+            loadSubscriptions()
+        }
     }
 
     private fun showServersForSub(sub: SubscriptionItem) {
@@ -161,8 +145,14 @@ class SubscriptionActivity : AppCompatActivity() {
             .setTitle("${sub.remarks} (${servers.size} servers)")
             .setItems(names) { _, which ->
                 val profile = servers[which]
+                val previous = MmkvManager.getSelectedServer()?.guid
                 MmkvManager.setSelectedServer(profile.guid)
-                Toast.makeText(this, "Selected: ${profile.remarks}", Toast.LENGTH_SHORT).show()
+                val switching = previous != profile.guid && com.neovpn.service.NeoVpnService.reconnectIfActive(this)
+                Toast.makeText(
+                    this,
+                    if (switching) "Switching to ${profile.remarks}..." else "Selected: ${profile.remarks}",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
             .setPositiveButton("OK", null)
             .show()

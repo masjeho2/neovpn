@@ -49,46 +49,47 @@ class ConnectionLogActivity : AppCompatActivity() {
         }
     }
 
-    private fun readXrayLogs() {
-        try {
-            val externalDir = getExternalFilesDir(null)
-            val accessLog = File(externalDir, "xray_access.log")
-            val errorLog = File(externalDir, "xray_error.log")
-
-            var hasLogs = false
-
-            if (accessLog.exists() && accessLog.readText().isNotBlank()) {
-                addLog("=== Access Log ===")
-                addLog(accessLog.readText())
-                hasLogs = true
-            }
-
-            if (errorLog.exists() && errorLog.readText().isNotBlank()) {
-                addLog("=== Error Log ===")
-                addLog(errorLog.readText())
-                hasLogs = true
-            }
-
-            if (!hasLogs) {
-                addLog("No xray logs found")
-                addLog("")
-                addLog("Tips:")
-                addLog("1. Connect VPN first")
-                addLog("2. Logs will appear here")
-            }
-        } catch (e: Exception) {
-            addLog("Error reading logs: ${e.message}")
+    /** Baca maksimal 64 KB terakhir per file (log besar bisa OOM di HP lama). */
+    private fun tail(file: File, maxBytes: Int = 64 * 1024): String {
+        if (!file.exists() || file.length() == 0L) return ""
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val len = raf.length()
+            val start = if (len > maxBytes) len - maxBytes else 0L
+            raf.seek(start)
+            val buf = ByteArray((len - start).toInt())
+            raf.readFully(buf)
+            val text = String(buf, Charsets.UTF_8)
+            return if (start > 0) "...(dipotong)...\n" + text.substringAfter('\n', text) else text
         }
+    }
+
+    private fun readXrayLogs() {
+        Thread {
+            val sb = StringBuilder()
+            try {
+                val dir = com.neovpn.handler.V2rayConfigManager.logDir(this)
+                val errorText = tail(File(dir, "xray_error.log"))
+                val accessText = tail(File(dir, "xray_access.log"))
+                if (errorText.isNotBlank()) sb.appendLine("=== Error Log ===").appendLine(errorText)
+                if (accessText.isNotBlank()) sb.appendLine("=== Access Log ===").appendLine(accessText)
+                if (sb.isEmpty()) {
+                    sb.appendLine("No xray logs found").appendLine()
+                    sb.appendLine("Tips:").appendLine("1. Connect VPN first").appendLine("2. Logs will appear here")
+                }
+            } catch (e: Throwable) {
+                sb.appendLine("Error reading logs: ${e.message}")
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) addLog(sb.toString())
+            }
+        }.start()
     }
 
     private fun clearXrayLogs() {
         try {
-            val externalDir = getExternalFilesDir(null)
-            val accessLog = File(externalDir, "xray_access.log")
-            val errorLog = File(externalDir, "xray_error.log")
-
-            if (accessLog.exists()) accessLog.writeText("")
-            if (errorLog.exists()) errorLog.writeText("")
+            val dir = com.neovpn.handler.V2rayConfigManager.logDir(this)
+            File(dir, "xray_access.log").takeIf { it.exists() }?.writeText("")
+            File(dir, "xray_error.log").takeIf { it.exists() }?.writeText("")
         } catch (e: Exception) {
             // Ignore
         }

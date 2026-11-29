@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1120">
+    <meta name="description" content="NeoVPN - Android VPN client dengan Xray-core. Cepat, aman, gratis.">
+    <title>NeoVPN — VPN Cepat & Aman</title>
+    <style>
+        :root {
+            --bg: #0b1120;
+            --bg-soft: #111a2e;
+            --card: rgba(255, 255, 255, 0.05);
+            --border: rgba(255, 255, 255, 0.1);
+            --text: #e2e8f0;
+            --muted: #94a3b8;
+            --accent: #3b82f6;
+            --accent-2: #22d3ee;
+            --green: #22c55e;
+            --green-dark: #16a34a;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        html { scroll-behavior: smooth; }
+
+        .sha {
+            margin-top: 14px;
+            font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+            color: var(--muted);
+            word-break: break-all;
+            text-align: center;
+        }
+
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            overflow-x: hidden;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        /* ==== background glow ==== */
+        .glow {
+            position: fixed;
+            border-radius: 50%;
+            filter: blur(120px);
+            opacity: .35;
+            pointer-events: none;
+            z-index: 0;
+        }
+        .glow-1 {
+            width: 480px; height: 480px;
+            background: var(--accent);
+            top: -160px; left: -120px;
+            animation: float 14s ease-in-out infinite;
+        }
+        .glow-2 {
+            width: 420px; height: 420px;
+            background: var(--accent-2);
+            bottom: -140px; right: -100px;
+            animation: float 18s ease-in-out infinite reverse;
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translate(0, 0); }
+            50% { transform: translate(40px, 30px); }
+        }
+
+        .container {
+            position: relative;
+            z-index: 1;
+            max-width: 720px;
+            margin: 0 auto;
+            padding: 24px 20px 64px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        /* ==== hero ==== */
+        .hero { text-align: center; margin-top: 48px; }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 14px;
+            border-radius: 999px;
+            background: rgba(34, 197, 94, 0.12);
+            border: 1px solid rgba(34, 197, 94, 0.35);
+            color: #4ade80;
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: .3px;
+        }
+        .badge .dot {
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            background: var(--green);
+            box-shadow: 0 0 8px var(--green);
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: .4; }
+        }
+
+        .logo {
+            width: 108px; height: 108px;
+            margin: 28px auto 20px;
+            border-radius: 28px;
+            background: linear-gradient(135deg, var(--accent), var(--accent-2));
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 12px 40px rgba(59, 130, 246, .45);
+            animation: rise .7s ease-out both;
+        }
+        .logo svg { width: 56px; height: 56px; }
+
+        h1 {
+            font-size: clamp(34px, 6vw, 46px);
+            font-weight: 800;
+            letter-spacing: -1px;
+            background: linear-gradient(90deg, #fff, #93c5fd);
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .tagline {
+            color: var(--muted);
+            font-size: 17px;
+            line-height: 1.6;
+            margin-top: 12px;
+            max-width: 520px;
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        /* ==== CTA ==== */
+        .cta {
+            margin-top: 36px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            align-items: center;
+            width: 100%;
+        }
+
+        .apk-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 12px;
+            background: linear-gradient(135deg, var(--green), #4ade80);
+            color: #052e16;
+            padding: 16px 34px;
+            font-size: 18px;
+            font-weight: 700;
+            border: none;
+            border-radius: 16px;
+            cursor: pointer;
+            text-decoration: none;
+            box-shadow: 0 8px 28px rgba(34, 197, 94, .4);
+            transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;
+        }
+        .apk-btn:hover {
+            transform: translateY(-3px) scale(1.02);
+            box-shadow: 0 14px 36px rgba(34, 197, 94, .55);
+            filter: brightness(1.06);
+        }
+        .apk-btn:active { transform: translateY(0) scale(.98); }
+        .apk-btn svg { width: 22px; height: 22px; }
+
+        .meta {
+            color: var(--muted);
+            font-size: 13px;
+            display: flex;
+            gap: 18px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        .meta span { display: inline-flex; align-items: center; gap: 6px; }
+
+        /* ==== features ==== */
+        .features {
+            margin-top: 52px;
+            width: 100%;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 14px;
+        }
+
+        .feature {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 18px;
+            padding: 20px;
+            text-align: left;
+            backdrop-filter: blur(8px);
+            transition: transform .2s ease, border-color .2s ease, background .2s ease;
+            animation: rise .7s ease-out both;
+        }
+        .feature:nth-child(1) { animation-delay: .05s; }
+        .feature:nth-child(2) { animation-delay: .15s; }
+        .feature:nth-child(3) { animation-delay: .25s; }
+        .feature:nth-child(4) { animation-delay: .35s; }
+        .feature:hover {
+            transform: translateY(-4px);
+            border-color: rgba(59, 130, 246, .5);
+            background: rgba(255, 255, 255, .08);
+        }
+        .feature .icon {
+            width: 40px; height: 40px;
+            border-radius: 12px;
+            background: rgba(59, 130, 246, .15);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 12px;
+        }
+        .feature .icon svg { width: 20px; height: 20px; stroke: var(--accent-2); }
+        .feature h3 { font-size: 15px; margin-bottom: 6px; }
+        .feature p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+
+        /* ==== footer ==== */
+        footer {
+            margin-top: 56px;
+            color: var(--muted);
+            font-size: 12px;
+            text-align: center;
+            opacity: .8;
+        }
+        footer code {
+            background: rgba(255,255,255,.08);
+            padding: 2px 8px;
+            border-radius: 6px;
+            font-size: 11px;
+        }
+
+        @keyframes rise {
+            from { opacity: 0; transform: translateY(18px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        @media (max-width: 480px) {
+            .logo { width: 92px; height: 92px; border-radius: 24px; }
+            .logo svg { width: 48px; height: 48px; }
+            .apk-btn { width: 100%; justify-content: center; }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { animation: none !important; transition: none !important; }
+        }
+    </style>
+</head>
+<body>
+    <div class="glow glow-1"></div>
+    <div class="glow glow-2"></div>
+
+    <div class="container">
+        <section class="hero">
+            <span class="badge"><span class="dot"></span> v1.0.5 — Tile Fix</span>
+
+            <div class="logo" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    <path d="M9 12l2 2 4-4"/>
+                </svg>
+            </div>
+
+            <h1>NeoVPN</h1>
+            <p class="tagline">
+                Android VPN client berbasis <strong>Xray-core</strong>.
+                Koneksi cepat, privasi terjaga, tampilan bersih — semuanya gratis.
+            </p>
+        </section>
+
+        <div class="cta">
+            <button onclick="downloadAPK()" class="apk-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                Download APK (ARM)
+            </button>
+            <p id="sha" class="sha" hidden></p>
+            <div class="meta">
+                <span>⚙️ Android 6.0+</span>
+                <span>📦 ~76 MB</span>
+                <span>🔓 Open Source</span>
+                <span>🆓 Gratis</span>
+            </div>
+        </div>
+
+        <section class="features">
+            <div class="feature">
+                <div class="icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
+                    </svg>
+                </div>
+                <h3>Super Cepat</h3>
+                <p>Xray-core dengan mux & routing optimal untuk koneksi tanpa lag.</p>
+            </div>
+            <div class="feature">
+                <div class="icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                        <path d="M9 12l2 2 4-4"/>
+                    </svg>
+                </div>
+                <h3>Privasi Aman</h3>
+                <p>Trafik terenkripsi TLS + anti DPI. Data kamu tetap milik kamu.</p>
+            </div>
+            <div class="feature">
+                <div class="icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="5" y="2" width="14" height="20" rx="2"/>
+                        <line x1="12" y1="18" x2="12" y2="18"/>
+                    </svg>
+                </div>
+                <h3>Ringan & Halus</h3>
+                <p>ANR fixed — proses berat dipindah ke background, UI tetap responsif.</p>
+            </div>
+            <div class="feature">
+                <div class="icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                        <circle cx="9" cy="7" r="4"/>
+                        <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                        <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                    </svg>
+                </div>
+                <h3>Multi Config</h3>
+                <p>Dukungan berbagai protokol & link — tinggal tempel dan connect.</p>
+            </div>
+        </section>
+
+        <footer>
+            <p>© 2026 NeoVPN · Dibangun dengan Xray-core</p>
+            <p style="margin-top:8px;">Install manual: aktifkan <code>Install unknown apps</code> di pengaturan Android.</p>
+        </footer>
+    </div>
+
+    <script>
+        function downloadAPK() {
+            window.location.href = 'app-arm-release.apk';
+        }
+
+        // Tampilkan SHA-256 APK agar bisa diverifikasi setelah diunduh.
+        fetch('app-arm-release.apk.sha256', { cache: 'no-cache' })
+            .then(function (r) { return r.ok ? r.text() : ''; })
+            .then(function (t) {
+                var hex = (t || '').split(' ')[0];
+                if (/^[0-9a-f]{64}$/.test(hex)) {
+                    var el = document.getElementById('sha');
+                    el.textContent = 'SHA-256: ' + hex;
+                    el.hidden = false;
+                }
+            })
+            .catch(function () {});
+    </script>
+</body>
+</html>

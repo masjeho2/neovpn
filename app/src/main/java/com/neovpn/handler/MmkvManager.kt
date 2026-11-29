@@ -9,10 +9,10 @@ import java.util.UUID
 
 object MmkvManager {
 
-    private val mainStorage by lazy { MMKV.mmkvWithID("MAIN", MMKV.MULTI_PROCESS_MODE) }
-    private val profileStorage by lazy { MMKV.mmkvWithID("PROFILE", MMKV.MULTI_PROCESS_MODE) }
-    private val subStorage by lazy { MMKV.mmkvWithID("SUB", MMKV.MULTI_PROCESS_MODE) }
-    private val settingsStorage by lazy { MMKV.mmkvWithID("SETTING", MMKV.MULTI_PROCESS_MODE) }
+    private val mainStorage by lazy { MMKV.mmkvWithID("MAIN", MMKV.SINGLE_PROCESS_MODE) }
+    private val profileStorage by lazy { MMKV.mmkvWithID("PROFILE", MMKV.SINGLE_PROCESS_MODE) }
+    private val subStorage by lazy { MMKV.mmkvWithID("SUB", MMKV.SINGLE_PROCESS_MODE) }
+    private val settingsStorage by lazy { MMKV.mmkvWithID("SETTING", MMKV.SINGLE_PROCESS_MODE) }
 
     // ==================== Server List ====================
 
@@ -41,6 +41,54 @@ object MmkvManager {
         list.add(config.guid)
         saveServerList(list)
         return config.guid
+    }
+
+    /** Tambah banyak server sekaligus (satu kali tulis daftar, bukan O(n^2)). */
+    fun addServers(configs: List<ProfileItem>) {
+        if (configs.isEmpty()) return
+        val list = getServerList()
+        val known = HashSet(list)
+        for (c in configs) {
+            if (c.guid.isEmpty()) c.guid = UUID.randomUUID().toString()
+            encodeServerConfig(c.guid, c)
+            if (known.add(c.guid)) list.add(c.guid)
+        }
+        saveServerList(list)
+    }
+
+    private fun serverKey(p: ProfileItem) =
+        "${p.configType}|${p.address}|${p.port}|${p.id}|${p.network}|${p.path}|${p.host}"
+
+    /**
+     * Ganti isi sebuah subscription dengan daftar baru TANPA kehilangan pilihan server
+     * dan latensi: server yang sama (alamat+port+id+transport) memakai GUID lama.
+     * Panggil hanya kalau [fresh] tidak kosong.
+     */
+    fun replaceSubscriptionServers(subId: String, fresh: List<ProfileItem>) {
+        val old = getServersBySubId(subId)
+        val oldByKey = HashMap<String, ProfileItem>()
+        old.forEach { oldByKey.putIfAbsent(serverKey(it), it) }
+        val used = HashSet<String>()
+        for (p in fresh) {
+            p.subid = subId
+            val prev = oldByKey[serverKey(p)]
+            if (prev != null && prev.guid !in used) {
+                p.guid = prev.guid
+                p.lastLatency = prev.lastLatency
+            }
+            if (p.guid.isEmpty() || p.guid in used) p.guid = UUID.randomUUID().toString()
+            used.add(p.guid)
+        }
+        val list = getServerList()
+        val oldGuids = old.map { it.guid }.toSet()
+        list.removeAll { it in oldGuids && it !in used }
+        oldGuids.filter { it !in used }.forEach { profileStorage?.remove(it) }
+        val known = HashSet(list)
+        for (p in fresh) {
+            encodeServerConfig(p.guid, p)
+            if (known.add(p.guid)) list.add(p.guid)
+        }
+        saveServerList(list)
     }
 
     fun removeServer(guid: String) {
@@ -100,6 +148,9 @@ object MmkvManager {
             put("encryption", config.encryption)
             put("protocol", config.protocol)
             put("protocolSettings", config.protocolSettings)
+            put("publicKey", config.publicKey)
+            put("shortId", config.shortId)
+            put("spiderX", config.spiderX)
             put("lastLatency", config.lastLatency)
         }
         profileStorage?.encode(guid, json.toString())
@@ -133,6 +184,9 @@ object MmkvManager {
                 encryption = obj.optString("encryption", ""),
                 protocol = obj.optString("protocol", ""),
                 protocolSettings = obj.optString("protocolSettings", ""),
+                publicKey = obj.optString("publicKey", ""),
+                shortId = obj.optString("shortId", ""),
+                spiderX = obj.optString("spiderX", ""),
                 lastLatency = obj.optInt("lastLatency", 0)
             )
         } catch (e: Exception) {
@@ -233,11 +287,14 @@ object MmkvManager {
         return settingsStorage?.decodeString(key) ?: default
     }
 
+    // decodeBool/decodeInt tidak pernah null (default 0/false), jadi cek containsKey dulu.
     fun getSettingBool(key: String, default: Boolean = false): Boolean {
-        return settingsStorage?.decodeBool(key) ?: default
+        val st = settingsStorage ?: return default
+        return if (st.containsKey(key)) st.decodeBool(key, default) else default
     }
 
     fun getSettingInt(key: String, default: Int = 0): Int {
-        return settingsStorage?.decodeInt(key) ?: default
+        val st = settingsStorage ?: return default
+        return if (st.containsKey(key)) st.decodeInt(key, default) else default
     }
 }

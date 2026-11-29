@@ -5,16 +5,34 @@ import com.neovpn.dto.EConfigType
 import com.neovpn.dto.ProfileItem
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 object V2rayConfigManager {
+
+    private const val MAX_LOG_BYTES = 512 * 1024L
+
+    private val PRIVATE_CIDRS = listOf(
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+        "127.0.0.0/8", "100.64.0.0/10", "fc00::/7", "fe80::/10"
+    )
+
+    /** Folder log xray (selalu non-null; fallback ke filesDir kalau storage eksternal tidak ada). */
+    fun logDir(context: Context): File = context.getExternalFilesDir(null) ?: context.filesDir
 
     fun generateConfig(context: Context, profile: ProfileItem): String {
         val config = JSONObject()
 
+        val errorLog = File(logDir(context), "xray_error.log")
+        // Jaga ukuran log supaya tidak menumpuk di HP lama.
+        try {
+            if (errorLog.exists() && errorLog.length() > MAX_LOG_BYTES) errorLog.delete()
+        } catch (_: Exception) {
+        }
+
         config.put("log", JSONObject().apply {
             put("loglevel", SettingsManager.getCoreLogLevel())
-            put("access", context.getExternalFilesDir(null)?.absolutePath + "/xray_access.log")
-            put("error", context.getExternalFilesDir(null)?.absolutePath + "/xray_error.log")
+            put("access", "none") // access log tidak dipakai & memakan I/O
+            put("error", errorLog.absolutePath)
         })
 
         config.put("inbounds", getInbounds())
@@ -22,12 +40,11 @@ object V2rayConfigManager {
         config.put("dns", getDns())
         config.put("routing", getRouting(profile))
 
-        return config.toString(2)
+        return config.toString()
     }
 
     private fun getInbounds(): JSONArray {
         val socksPort = SettingsManager.getSocksPort()
-        val httpPort = SettingsManager.getHttpPort()
 
         return JSONArray().apply {
             put(JSONObject().apply {
@@ -38,27 +55,17 @@ object V2rayConfigManager {
                 put("settings", JSONObject().apply {
                     put("auth", "noauth")
                     put("udp", true)
+                    put("ip", "127.0.0.1")
                 })
-            })
-            put(JSONObject().apply {
-                put("tag", "http-in")
-                put("protocol", "http")
-                put("listen", "127.0.0.1")
-                put("port", httpPort)
-                put("settings", JSONObject().apply {
-                    put("allowTransparent", false)
-                })
-            })
-            // DNS inbound for hev-socks5-tunnel
-            put(JSONObject().apply {
-                put("tag", "dns-in")
-                put("protocol", "dokodemo-door")
-                put("listen", "127.0.0.1")
-                put("port", 10853)
-                put("settings", JSONObject().apply {
-                    put("network", "tcp,udp")
-                    put("port", 53)
-                })
+                if (SettingsManager.isSniffingEnabled()) {
+                    put("sniffing", JSONObject().apply {
+                        put("enabled", true)
+                        put("destOverride", JSONArray().apply {
+                            put("http")
+                            put("tls")
+                        })
+                    })
+                }
             })
         }
     }
@@ -66,10 +73,6 @@ object V2rayConfigManager {
     private fun getOutbounds(profile: ProfileItem): JSONArray {
         return JSONArray().apply {
             put(convertProfileToOutbound(profile))
-            put(JSONObject().apply {
-                put("tag", "dns-out")
-                put("protocol", "dns")
-            })
             put(JSONObject().apply {
                 put("tag", "direct")
                 put("protocol", "freedom")
@@ -81,55 +84,45 @@ object V2rayConfigManager {
         }
     }
 
+    /**
+     * DNS sederhana tanpa geosite.dat / geoip.dat: memuat file geo (puluhan MB)
+     * membuat start lambat dan boros RAM di HP lama.
+     */
     private fun getDns(): JSONObject {
-        val remoteDns = SettingsManager.getRemoteDns()
-        val domesticDns = SettingsManager.getDomesticDns()
+        val remoteDns = SettingsManager.getRemoteDns().trim().ifEmpty { "8.8.8.8" }
+        val fallbackDns = SettingsManager.getDomesticDns().trim().ifEmpty { "localhost" }
 
         return JSONObject().apply {
             put("servers", JSONArray().apply {
                 put(remoteDns)
-                put(JSONObject().apply {
-                    put("address", domesticDns)
-                    put("port", 10853)
-                    put("domains", JSONArray().apply { put("geosite:cn") })
-                })
+                if (fallbackDns != remoteDns) put(fallbackDns)
             })
         }
     }
 
-    private fun getRouting(profile: ProfileItem): JSONObject {
-        val isIp = profile.address.matches(Regex("^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$"))
+    private fun isIpAddress(addr: String): Boolean =
+        addr.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) || addr.contains(':')
 
+    private fun getRouting(profile: ProfileItem): JSONObject {
         return JSONObject().apply {
             put("domainStrategy", "AsIs")
             put("rules", JSONArray().apply {
-                // DNS routing
+                // Alamat server selalu direct (cegah loop).
                 put(JSONObject().apply {
                     put("type", "field")
-                    put("inboundTag", JSONArray().apply { put("dns-in") })
-                    put("outboundTag", "dns-out")
-                    put("port", "53")
+                    put("outboundTag", "direct")
+                    if (isIpAddress(profile.address)) {
+                        put("ip", JSONArray().apply { put(profile.address) })
+                    } else {
+                        put("domain", JSONArray().apply { put("full:" + profile.address) })
+                    }
                 })
-                // Bypass private IPs
+                // Bypass jaringan lokal (CIDR eksplisit, tanpa geoip.dat).
                 if (SettingsManager.isBypassLan()) {
                     put(JSONObject().apply {
                         put("type", "field")
                         put("outboundTag", "direct")
-                        put("ip", JSONArray().apply { put("geoip:private") })
-                    })
-                }
-                // Bypass server address
-                if (isIp) {
-                    put(JSONObject().apply {
-                        put("type", "field")
-                        put("outboundTag", "direct")
-                        put("ip", JSONArray().apply { put(profile.address) })
-                    })
-                } else {
-                    put(JSONObject().apply {
-                        put("type", "field")
-                        put("outboundTag", "direct")
-                        put("domain", JSONArray().apply { put(profile.address) })
+                        put("ip", JSONArray().apply { PRIVATE_CIDRS.forEach { put(it) } })
                     })
                 }
             })
@@ -142,49 +135,105 @@ object V2rayConfigManager {
             EConfigType.VLESS -> toVlessOutbound(profile)
             EConfigType.TROJAN -> toTrojanOutbound(profile)
             EConfigType.SHADOWSOCKS -> toShadowsocksOutbound(profile)
-            else -> toVmessOutbound(profile)
+            else -> throw UnsupportedOperationException(
+                "Protokol ${profile.configType.desc} belum didukung. Pilih server VMess/VLESS/Trojan/Shadowsocks."
+            )
         }
     }
 
-    private fun toVmessOutbound(profile: ProfileItem): JSONObject {
-        val streamSettings = JSONObject()
+    // ==================== Stream settings (dipakai bersama) ====================
 
-        if (profile.network != "tcp") {
-            streamSettings.put("network", profile.network)
-            when (profile.network) {
-                "ws" -> streamSettings.put("wsSettings", JSONObject().apply {
-                    put("path", profile.path)
-                    if (profile.host.isNotEmpty()) {
-                        put("headers", JSONObject().apply { put("Host", profile.host) })
+    private fun buildStreamSettings(profile: ProfileItem, securityOverride: String? = null): JSONObject {
+        val stream = JSONObject()
+        val network = when (profile.network) {
+            "", "tcp", "raw" -> "tcp"
+            else -> profile.network
+        }
+        stream.put("network", network)
+
+        when (network) {
+            "ws" -> stream.put("wsSettings", JSONObject().apply {
+                put("path", profile.path.ifEmpty { "/" })
+                if (profile.host.isNotEmpty()) {
+                    put("headers", JSONObject().apply { put("Host", profile.host) })
+                }
+            })
+            "grpc" -> stream.put("grpcSettings", JSONObject().apply {
+                put("serviceName", profile.path)
+                put("multiMode", profile.mode == "multi")
+                put("idle_timeout", 60)
+                put("health_check_timeout", 20)
+            })
+            "h2" -> stream.put("httpSettings", JSONObject().apply {
+                put("path", profile.path.ifEmpty { "/" })
+                if (profile.host.isNotEmpty()) {
+                    put("host", JSONArray().apply { profile.host.split(",").forEach { put(it.trim()) } })
+                }
+            })
+            "httpupgrade" -> stream.put("httpupgradeSettings", JSONObject().apply {
+                put("path", profile.path.ifEmpty { "/" })
+                if (profile.host.isNotEmpty()) put("host", profile.host)
+            })
+            "xhttp" -> stream.put("xhttpSettings", JSONObject().apply {
+                put("path", profile.path.ifEmpty { "/" })
+                if (profile.host.isNotEmpty()) put("host", profile.host)
+                if (profile.mode in listOf("auto", "packet-up", "stream-up", "stream-one")) put("mode", profile.mode)
+            })
+            "kcp" -> stream.put("kcpSettings", JSONObject().apply {
+                put("header", JSONObject().apply { put("type", profile.headerType.ifEmpty { "none" }) })
+                if (profile.path.isNotEmpty()) put("seed", profile.path)
+            })
+            "tcp" -> if (profile.headerType == "http") {
+                stream.put("tcpSettings", JSONObject().apply {
+                    put("header", JSONObject().apply {
+                        put("type", "http")
+                        put("request", JSONObject().apply {
+                            put("path", JSONArray().apply { put(profile.path.ifEmpty { "/" }) })
+                            if (profile.host.isNotEmpty()) {
+                                put("headers", JSONObject().apply {
+                                    put("Host", JSONArray().apply { profile.host.split(",").forEach { put(it.trim()) } })
+                                })
+                            }
+                        })
+                    })
+                })
+            }
+        }
+
+        val security = (securityOverride ?: profile.tls).lowercase()
+        when (security) {
+            "tls" -> {
+                stream.put("security", "tls")
+                stream.put("tlsSettings", JSONObject().apply {
+                    // SNI kosong: pakai Host (CDN/ws) agar handshake tidak memakai IP.
+                    val serverName = profile.sni.ifEmpty { profile.host.split(",").firstOrNull()?.trim().orEmpty() }
+                    if (serverName.isNotEmpty()) put("serverName", serverName)
+                    if (profile.fingerprint.isNotEmpty()) put("fingerprint", profile.fingerprint)
+                    if (profile.alpn.isNotEmpty()) {
+                        val list = profile.alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        if (list.isNotEmpty()) put("alpn", JSONArray().apply { list.forEach { put(it) } })
                     }
+                    if (SettingsManager.isAllowInsecure() || profile.allowInsecure) put("allowInsecure", true)
                 })
-                "grpc" -> streamSettings.put("grpcSettings", JSONObject().apply {
-                    put("serviceName", profile.path)
-                    put("multiMode", profile.mode == "multi")
-                    put("idle_timeout", 60)
-                    put("health_check_timeout", 20)
-                })
-                "h2" -> streamSettings.put("httpSettings", JSONObject().apply {
-                    put("path", profile.path)
-                    put("host", JSONArray().apply { put(profile.host) })
+            }
+            "reality" -> {
+                stream.put("security", "reality")
+                stream.put("realitySettings", JSONObject().apply {
+                    put("serverName", profile.sni)
+                    put("fingerprint", profile.fingerprint.ifEmpty { "chrome" })
+                    put("publicKey", profile.publicKey)
+                    put("shortId", profile.shortId)
+                    put("spiderX", profile.spiderX)
                 })
             }
         }
+        return stream
+    }
 
-        if (profile.tls == "tls") {
-            streamSettings.put("security", "tls")
-            val tlsSettings = JSONObject()
-            if (profile.sni.isNotEmpty()) tlsSettings.put("serverName", profile.sni)
-            if (profile.fingerprint.isNotEmpty()) tlsSettings.put("fingerprint", profile.fingerprint)
-            if (profile.alpn.isNotEmpty()) {
-                tlsSettings.put("alpn", JSONArray().apply {
-                    profile.alpn.split(",").forEach { put(it.trim()) }
-                })
-            }
-            if (SettingsManager.isAllowInsecure()) tlsSettings.put("allowInsecure", true)
-            streamSettings.put("tlsSettings", tlsSettings)
-        }
+    // ==================== Outbounds ====================
 
+    private fun toVmessOutbound(profile: ProfileItem): JSONObject {
+        val tlsMode = if (profile.tls == "tls") "tls" else "none"
         return JSONObject().apply {
             put("tag", "proxy")
             put("protocol", "vmess")
@@ -197,46 +246,17 @@ object V2rayConfigManager {
                             put(JSONObject().apply {
                                 put("id", profile.id)
                                 put("alterId", profile.alterId)
-                                put("security", profile.security)
+                                put("security", profile.security.ifEmpty { "auto" })
                             })
                         })
                     })
                 })
             })
-            put("streamSettings", streamSettings)
+            put("streamSettings", buildStreamSettings(profile, tlsMode))
         }
     }
 
     private fun toVlessOutbound(profile: ProfileItem): JSONObject {
-        val streamSettings = JSONObject()
-
-        if (profile.network != "tcp") {
-            streamSettings.put("network", profile.network)
-            when (profile.network) {
-                "ws" -> streamSettings.put("wsSettings", JSONObject().apply {
-                    put("path", profile.path)
-                    if (profile.host.isNotEmpty()) {
-                        put("headers", JSONObject().apply { put("Host", profile.host) })
-                    }
-                })
-                "grpc" -> streamSettings.put("grpcSettings", JSONObject().apply {
-                    put("serviceName", profile.path)
-                    put("multiMode", profile.mode == "multi")
-                    put("idle_timeout", 60)
-                    put("health_check_timeout", 20)
-                })
-            }
-        }
-
-        if (profile.tls.isNotEmpty()) {
-            streamSettings.put("security", profile.tls)
-            val tlsSettings = JSONObject()
-            if (profile.sni.isNotEmpty()) tlsSettings.put("serverName", profile.sni)
-            if (profile.fingerprint.isNotEmpty()) tlsSettings.put("fingerprint", profile.fingerprint)
-            if (SettingsManager.isAllowInsecure()) tlsSettings.put("allowInsecure", true)
-            streamSettings.put("tlsSettings", tlsSettings)
-        }
-
         return JSONObject().apply {
             put("tag", "proxy")
             put("protocol", "vless")
@@ -248,45 +268,20 @@ object V2rayConfigManager {
                         put("users", JSONArray().apply {
                             put(JSONObject().apply {
                                 put("id", profile.id)
-                                put("encryption", "none")
-                                put("flow", profile.flow)
+                                put("encryption", profile.encryption.ifEmpty { "none" })
+                                if (profile.flow.isNotEmpty()) put("flow", profile.flow)
                             })
                         })
                     })
                 })
             })
-            put("streamSettings", streamSettings)
+            put("streamSettings", buildStreamSettings(profile))
         }
     }
 
     private fun toTrojanOutbound(profile: ProfileItem): JSONObject {
-        val streamSettings = JSONObject()
-
-        if (profile.network != "tcp") {
-            streamSettings.put("network", profile.network)
-            when (profile.network) {
-                "ws" -> streamSettings.put("wsSettings", JSONObject().apply {
-                    put("path", profile.path)
-                    if (profile.host.isNotEmpty()) {
-                        put("headers", JSONObject().apply { put("Host", profile.host) })
-                    }
-                })
-                "grpc" -> streamSettings.put("grpcSettings", JSONObject().apply {
-                    put("serviceName", profile.path)
-                    put("multiMode", profile.mode == "multi")
-                    put("idle_timeout", 60)
-                    put("health_check_timeout", 20)
-                })
-            }
-        }
-
-        streamSettings.put("security", "tls")
-        val tlsSettings = JSONObject()
-        if (profile.sni.isNotEmpty()) tlsSettings.put("serverName", profile.sni)
-        if (profile.fingerprint.isNotEmpty()) tlsSettings.put("fingerprint", profile.fingerprint)
-        if (SettingsManager.isAllowInsecure()) tlsSettings.put("allowInsecure", true)
-        streamSettings.put("tlsSettings", tlsSettings)
-
+        // Trojan: default TLS kecuali diset eksplisit.
+        val sec = if (profile.tls.isEmpty()) "tls" else profile.tls
         return JSONObject().apply {
             put("tag", "proxy")
             put("protocol", "trojan")
@@ -299,7 +294,7 @@ object V2rayConfigManager {
                     })
                 })
             })
-            put("streamSettings", streamSettings)
+            put("streamSettings", buildStreamSettings(profile, sec))
         }
     }
 

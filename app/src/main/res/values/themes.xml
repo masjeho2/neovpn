@@ -12,6 +12,13 @@
         <item name="colorSurfaceVariant">@color/colorSurfaceVariant</item>
     </style>
 
+    <style name="Theme.NeoVPN.Translucent" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+
     <style name="CardStyle" parent="Widget.Material3.CardView.Filled">
         <item name="cardBackgroundColor">@color/bg_card</item>
         <item name="cardCornerRadius">16dp</item>

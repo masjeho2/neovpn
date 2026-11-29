@@ -5,32 +5,36 @@ import com.neovpn.dto.EConfigType
 import com.neovpn.dto.ProfileItem
 import org.json.JSONObject
 import java.net.URLDecoder
-import java.net.URLEncoder
 import java.util.UUID
 
 object ConfigParser {
 
+    private val SCHEMES = listOf("vmess://", "vless://", "trojan://", "ss://", "hy2://", "hysteria2://")
+
     fun parse(configStr: String): ProfileItem? {
         val str = configStr.trim()
-        return when {
-            str.startsWith(EConfigType.VMESS.protocolScheme) -> parseVmess(str)
-            str.startsWith(EConfigType.VLESS.protocolScheme) -> parseVless(str)
-            str.startsWith(EConfigType.TROJAN.protocolScheme) -> parseTrojan(str)
-            str.startsWith(EConfigType.SHADOWSOCKS.protocolScheme) -> parseShadowsocks(str)
-            str.startsWith(EConfigType.HYSTERIA2.protocolScheme) -> parseHysteria2(str)
-            else -> null
+        return try {
+            when {
+                str.startsWith("vmess://", true) -> parseVmess(str)
+                str.startsWith("vless://", true) -> parseVless(str)
+                str.startsWith("trojan://", true) -> parseTrojan(str)
+                str.startsWith("ss://", true) -> parseShadowsocks(str)
+                str.startsWith("hy2://", true) || str.startsWith("hysteria2://", true) -> parseHysteria2(str)
+                else -> null
+            }
+        } catch (e: Exception) {
+            null
         }
     }
 
     fun isConfigUri(text: String): Boolean {
-        val schemes = listOf("vmess://", "vless://", "trojan://", "ss://", "hy2://", "hysteria2://")
-        return schemes.any { text.trim().startsWith(it) }
+        val t = text.trim()
+        return SCHEMES.any { t.startsWith(it, true) }
     }
 
     fun parseBatch(configs: String): List<ProfileItem> {
         val results = mutableListOf<ProfileItem>()
-        val lines = configs.lines()
-        for (line in lines) {
+        for (line in configs.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.isNotEmpty()) {
                 parse(trimmed)?.let { results.add(it) }
@@ -39,235 +43,286 @@ object ConfigParser {
         return results
     }
 
+    /**
+     * Isi subscription bisa berupa base64 (standar / URL-safe, dengan/tanpa padding)
+     * atau teks biasa berisi satu URI per baris.
+     */
     fun parseBase64Content(content: String): List<ProfileItem> {
-        return try {
-            val decoded = String(Base64.decode(content, Base64.DEFAULT))
-            parseBatch(decoded)
-        } catch (e: Exception) {
-            parseBatch(content)
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        // Teks biasa: sudah berisi URI.
+        if (trimmed.contains("://")) {
+            val direct = parseBatch(trimmed)
+            if (direct.isNotEmpty()) return direct
+        }
+        val decoded = decodeBase64(trimmed) ?: return emptyList()
+        return parseBatch(decoded)
+    }
+
+    // ==================== Helpers ====================
+
+    /** Decode base64 yang toleran: URL-safe, tanpa padding, ada spasi/newline. */
+    internal fun decodeBase64(input: String): String? {
+        val clean = input.trim().replace("\n", "").replace("\r", "").replace(" ", "")
+        if (clean.isEmpty()) return null
+        val flagsList = intArrayOf(
+            Base64.DEFAULT,
+            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+        )
+        for (flags in flagsList) {
+            try {
+                val padded = if (flags and Base64.NO_PADDING != 0) clean.trimEnd('=') else clean
+                return String(Base64.decode(padded, flags), Charsets.UTF_8)
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun urlDecode(s: String): String =
+        try {
+            URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")
+        } catch (_: Exception) {
+            s
+        }
+
+    private fun parseQueryString(query: String): Map<String, String> {
+        val params = HashMap<String, String>()
+        if (query.isEmpty()) return params
+        for (param in query.split("&")) {
+            val parts = param.split("=", limit = 2)
+            if (parts.size == 2 && parts[0].isNotEmpty()) {
+                params[urlDecode(parts[0])] = urlDecode(parts[1])
+            }
+        }
+        return params
+    }
+
+    private class UriParts(
+        val userInfo: String,
+        val host: String,
+        val port: Int,
+        val query: Map<String, String>,
+        val remark: String,
+    )
+
+    /** Pecah `user@host:port?query#remark`; mendukung IPv6 `[::1]:443`. */
+    private fun splitUri(body: String, defaultRemark: String): UriParts {
+        val hashIndex = body.indexOf('#')
+        val remark = if (hashIndex >= 0) urlDecode(body.substring(hashIndex + 1)).ifBlank { defaultRemark } else defaultRemark
+        val noFrag = if (hashIndex >= 0) body.substring(0, hashIndex) else body
+
+        val queryIndex = noFrag.indexOf('?')
+        val query = if (queryIndex >= 0) parseQueryString(noFrag.substring(queryIndex + 1)) else emptyMap()
+        var main = if (queryIndex >= 0) noFrag.substring(0, queryIndex) else noFrag
+        main = main.trimEnd('/')
+
+        val atIndex = main.lastIndexOf('@')
+        val userInfo = if (atIndex >= 0) urlDecode(main.substring(0, atIndex)) else ""
+        val hostPort = if (atIndex >= 0) main.substring(atIndex + 1) else main
+
+        val host: String
+        val port: Int
+        if (hostPort.startsWith("[")) {
+            val end = hostPort.indexOf(']')
+            host = hostPort.substring(1, if (end > 0) end else hostPort.length)
+            port = if (end > 0 && hostPort.length > end + 2 && hostPort[end + 1] == ':')
+                hostPort.substring(end + 2).toIntOrNull() ?: 443 else 443
+        } else {
+            val colon = hostPort.lastIndexOf(':')
+            if (colon > 0) {
+                host = hostPort.substring(0, colon)
+                port = hostPort.substring(colon + 1).toIntOrNull() ?: 443
+            } else {
+                host = hostPort
+                port = 443
+            }
+        }
+        return UriParts(userInfo, host, port, query, remark)
+    }
+
+    private fun normalizeNetwork(raw: String?): String {
+        val n = (raw ?: "").trim().lowercase()
+        return when (n) {
+            "", "tcp", "raw" -> "tcp"
+            "h2", "http" -> "h2"
+            "mkcp" -> "kcp"
+            "splithttp" -> "xhttp"
+            else -> n
         }
     }
 
     // ==================== VMess ====================
 
     private fun parseVmess(uri: String): ProfileItem? {
-        return try {
-            val base64Config = uri.removePrefix("vmess://")
-            val jsonStr = String(Base64.decode(base64Config, Base64.DEFAULT))
-            val json = JSONObject(jsonStr)
+        val base64Config = uri.substring("vmess://".length).substringBefore('#')
+        val jsonStr = decodeBase64(base64Config) ?: return null
+        val json = JSONObject(jsonStr)
 
-            ProfileItem(
-                guid = UUID.randomUUID().toString(),
-                remarks = json.optString("ps", "VMess Server"),
-                configType = EConfigType.VMESS,
-                address = json.optString("add", ""),
-                port = json.optString("port", "443").toIntOrNull() ?: 443,
-                id = json.optString("id", ""),
-                alterId = json.optString("aid", "0").toIntOrNull() ?: 0,
-                security = json.optString("scy", "auto"),
-                network = json.optString("net", "tcp"),
-                headerType = json.optString("type", ""),
-                host = json.optString("host", ""),
-                path = json.optString("path", "").ifEmpty { json.optString("serviceName", "") },
-                tls = json.optString("tls", ""),
-                sni = json.optString("sni", ""),
-                alpn = json.optString("alpn", ""),
-                fingerprint = json.optString("fp", "")
-            )
-        } catch (e: Exception) {
-            null
-        }
+        val address = json.optString("add", "")
+        if (address.isEmpty()) return null
+
+        return ProfileItem(
+            guid = UUID.randomUUID().toString(),
+            remarks = json.optString("ps", "").ifBlank { "VMess Server" },
+            configType = EConfigType.VMESS,
+            address = address,
+            port = json.optString("port", "443").toIntOrNull() ?: 443,
+            id = json.optString("id", ""),
+            alterId = json.optString("aid", "0").toIntOrNull() ?: 0,
+            security = json.optString("scy", "").ifEmpty { "auto" },
+            network = normalizeNetwork(json.optString("net", "tcp")),
+            headerType = json.optString("type", ""),
+            host = json.optString("host", ""),
+            path = json.optString("path", "").ifEmpty { json.optString("serviceName", "") },
+            tls = if (json.optString("tls", "").equals("tls", true)) "tls" else "",
+            sni = json.optString("sni", ""),
+            alpn = json.optString("alpn", ""),
+            fingerprint = json.optString("fp", ""),
+            allowInsecure = json.optString("allowInsecure", "") == "1" || json.optBoolean("allowInsecure", false)
+        )
     }
 
     // ==================== VLESS ====================
 
     private fun parseVless(uri: String): ProfileItem? {
-        return try {
-            val str = uri.removePrefix("vless://")
-            val hashIndex = str.lastIndexOf('#')
-            val remark = if (hashIndex > 0) URLDecoder.decode(str.substring(hashIndex + 1), "UTF-8") else "VLESS Server"
-            val mainPart = if (hashIndex > 0) str.substring(0, hashIndex) else str
+        val p = splitUri(uri.substring("vless://".length), "VLESS Server")
+        if (p.host.isEmpty() || p.userInfo.isEmpty()) return null
+        val q = p.query
 
-            val queryIndex = mainPart.indexOf('?')
-            val userInfo = if (queryIndex > 0) mainPart.substring(0, queryIndex) else mainPart
-            val queryString = if (queryIndex > 0) mainPart.substring(queryIndex + 1) else ""
+        // Tanpa parameter security => tanpa TLS (sebelumnya salah dianggap "tls").
+        val security = (q["security"] ?: "").lowercase().let { if (it == "none") "" else it }
+        val network = normalizeNetwork(q["type"])
 
-            val atIndex = userInfo.indexOf('@')
-            val id = if (atIndex > 0) userInfo.substring(0, atIndex) else userInfo
-            val server = if (atIndex > 0) userInfo.substring(atIndex + 1) else ""
-            val colonIndex = server.lastIndexOf(':')
-            val address = if (colonIndex > 0) server.substring(0, colonIndex) else server
-            val port = if (colonIndex > 0) server.substring(colonIndex + 1).toIntOrNull() ?: 443 else 443
-
-            val params = parseQueryString(queryString)
-
-            ProfileItem(
-                guid = UUID.randomUUID().toString(),
-                remarks = remark,
-                configType = EConfigType.VLESS,
-                address = address,
-                port = port,
-                id = id,
-                security = params["security"] ?: "tls",
-                network = params["type"] ?: "tcp",
-                host = params["host"] ?: "",
-                path = params["path"] ?: params["serviceName"] ?: "",
-                tls = params["security"] ?: "tls",
-                sni = params["sni"] ?: "",
-                alpn = params["alpn"] ?: "",
-                fingerprint = params["fp"] ?: "",
-                flow = params["flow"] ?: "",
-                allowInsecure = params["allowInsecure"] == "1" || params["allowInsecure"] == "true"
-            )
-        } catch (e: Exception) {
-            null
-        }
+        return ProfileItem(
+            guid = UUID.randomUUID().toString(),
+            remarks = p.remark,
+            configType = EConfigType.VLESS,
+            address = p.host,
+            port = p.port,
+            id = p.userInfo,
+            security = security,
+            network = network,
+            headerType = q["headerType"] ?: "",
+            mode = q["mode"] ?: "",
+            host = q["host"] ?: q["authority"] ?: "",
+            path = q["path"] ?: q["serviceName"] ?: q["seed"] ?: "",
+            tls = security,
+            sni = q["sni"] ?: q["peer"] ?: "",
+            alpn = q["alpn"] ?: "",
+            fingerprint = q["fp"] ?: "",
+            flow = q["flow"] ?: "",
+            encryption = q["encryption"] ?: "none",
+            publicKey = q["pbk"] ?: "",
+            shortId = q["sid"] ?: "",
+            spiderX = q["spx"] ?: "",
+            allowInsecure = q["allowInsecure"] == "1" || q["allowInsecure"] == "true" || q["insecure"] == "1"
+        )
     }
 
     // ==================== Trojan ====================
 
     private fun parseTrojan(uri: String): ProfileItem? {
-        return try {
-            val str = uri.removePrefix("trojan://")
-            val hashIndex = str.lastIndexOf('#')
-            val remark = if (hashIndex > 0) URLDecoder.decode(str.substring(hashIndex + 1), "UTF-8") else "Trojan Server"
-            val mainPart = if (hashIndex > 0) str.substring(0, hashIndex) else str
+        val p = splitUri(uri.substring("trojan://".length), "Trojan Server")
+        if (p.host.isEmpty() || p.userInfo.isEmpty()) return null
+        val q = p.query
+        val security = (q["security"] ?: "tls").lowercase().ifEmpty { "tls" }
 
-            val queryIndex = mainPart.indexOf('?')
-            val userInfo = if (queryIndex > 0) mainPart.substring(0, queryIndex) else mainPart
-            val queryString = if (queryIndex > 0) mainPart.substring(queryIndex + 1) else ""
-
-            val atIndex = userInfo.indexOf('@')
-            val password = if (atIndex > 0) userInfo.substring(0, atIndex) else userInfo
-            val server = if (atIndex > 0) userInfo.substring(atIndex + 1) else ""
-            val colonIndex = server.lastIndexOf(':')
-            val address = if (colonIndex > 0) server.substring(0, colonIndex) else server
-            val port = if (colonIndex > 0) server.substring(colonIndex + 1).toIntOrNull() ?: 443 else 443
-
-            val params = parseQueryString(queryString)
-
-            ProfileItem(
-                guid = UUID.randomUUID().toString(),
-                remarks = remark,
-                configType = EConfigType.TROJAN,
-                address = address,
-                port = port,
-                id = password,
-                security = "tls",
-                network = params["type"] ?: "tcp",
-                host = params["host"] ?: "",
-                path = params["path"] ?: params["serviceName"] ?: "",
-                tls = "tls",
-                sni = params["sni"] ?: "",
-                alpn = params["alpn"] ?: "",
-                fingerprint = params["fp"] ?: "",
-                allowInsecure = params["allowInsecure"] == "1" || params["allowInsecure"] == "true"
-            )
-        } catch (e: Exception) {
-            null
-        }
+        return ProfileItem(
+            guid = UUID.randomUUID().toString(),
+            remarks = p.remark,
+            configType = EConfigType.TROJAN,
+            address = p.host,
+            port = p.port,
+            id = p.userInfo,
+            security = security,
+            network = normalizeNetwork(q["type"]),
+            headerType = q["headerType"] ?: "",
+            mode = q["mode"] ?: "",
+            host = q["host"] ?: "",
+            path = q["path"] ?: q["serviceName"] ?: "",
+            tls = security,
+            sni = q["sni"] ?: q["peer"] ?: "",
+            alpn = q["alpn"] ?: "",
+            fingerprint = q["fp"] ?: "",
+            publicKey = q["pbk"] ?: "",
+            shortId = q["sid"] ?: "",
+            spiderX = q["spx"] ?: "",
+            allowInsecure = q["allowInsecure"] == "1" || q["allowInsecure"] == "true" || q["insecure"] == "1"
+        )
     }
 
     // ==================== Shadowsocks ====================
 
     private fun parseShadowsocks(uri: String): ProfileItem? {
-        return try {
-            val str = uri.removePrefix("ss://")
-            val hashIndex = str.lastIndexOf('#')
-            val remark = if (hashIndex > 0) URLDecoder.decode(str.substring(hashIndex + 1), "UTF-8") else "SS Server"
-            val mainPart = if (hashIndex > 0) str.substring(0, hashIndex) else str
+        var body = uri.substring("ss://".length)
+        val hashIndex = body.indexOf('#')
+        val remark = if (hashIndex >= 0) urlDecode(body.substring(hashIndex + 1)).ifBlank { "SS Server" } else "SS Server"
+        if (hashIndex >= 0) body = body.substring(0, hashIndex)
+        // Buang plugin/query: tidak didukung, tapi jangan merusak parsing port.
+        val queryIndex = body.indexOf('?')
+        if (queryIndex >= 0) body = body.substring(0, queryIndex)
+        body = body.trimEnd('/')
 
-            val atIndex = mainPart.indexOf('@')
-            val userInfo: String
-            val server: String
-            if (atIndex > 0) {
-                userInfo = mainPart.substring(0, atIndex)
-                server = mainPart.substring(atIndex + 1)
-            } else {
-                val decoded = String(Base64.decode(mainPart, Base64.DEFAULT))
-                val newAtIndex = decoded.indexOf('@')
-                userInfo = decoded.substring(0, newAtIndex)
-                server = decoded.substring(newAtIndex + 1)
-            }
-
-            val decodedUserInfo = try {
-                String(Base64.decode(userInfo, Base64.DEFAULT))
-            } catch (e: Exception) {
-                userInfo
-            }
-
-            val colonIndex = decodedUserInfo.indexOf(':')
-            val method = if (colonIndex > 0) decodedUserInfo.substring(0, colonIndex) else decodedUserInfo
-            val password = if (colonIndex > 0) decodedUserInfo.substring(colonIndex + 1) else ""
-
-            val serverColonIndex = server.lastIndexOf(':')
-            val address = if (serverColonIndex > 0) server.substring(0, serverColonIndex) else server
-            val port = if (serverColonIndex > 0) server.substring(serverColonIndex + 1).toIntOrNull() ?: 443 else 443
-
-            ProfileItem(
-                guid = UUID.randomUUID().toString(),
-                remarks = remark,
-                configType = EConfigType.SHADOWSOCKS,
-                address = address,
-                port = port,
-                id = password,
-                protocol = method,
-                security = method
-            )
-        } catch (e: Exception) {
-            null
+        val method: String
+        val password: String
+        val server: String
+        val atIndex = body.lastIndexOf('@')
+        if (atIndex > 0) {
+            // SIP002: base64(method:password)@host:port   atau   method:password@host:port
+            val userInfoRaw = body.substring(0, atIndex)
+            server = body.substring(atIndex + 1)
+            val decoded = if (userInfoRaw.contains(':')) urlDecode(userInfoRaw) else (decodeBase64(userInfoRaw) ?: userInfoRaw)
+            val colon = decoded.indexOf(':')
+            if (colon <= 0) return null
+            method = decoded.substring(0, colon)
+            password = decoded.substring(colon + 1)
+        } else {
+            // Legacy: base64(method:password@host:port)
+            val decoded = decodeBase64(body) ?: return null
+            val at = decoded.lastIndexOf('@')
+            if (at <= 0) return null
+            val ui = decoded.substring(0, at)
+            server = decoded.substring(at + 1)
+            val colon = ui.indexOf(':')
+            if (colon <= 0) return null
+            method = ui.substring(0, colon)
+            password = ui.substring(colon + 1)
         }
+
+        val hp = splitUri(server, remark)
+        if (hp.host.isEmpty()) return null
+
+        return ProfileItem(
+            guid = UUID.randomUUID().toString(),
+            remarks = remark,
+            configType = EConfigType.SHADOWSOCKS,
+            address = hp.host,
+            port = hp.port,
+            id = password,
+            protocol = method,
+            security = method
+        )
     }
 
     // ==================== Hysteria2 ====================
 
     private fun parseHysteria2(uri: String): ProfileItem? {
-        return try {
-            val str = uri.removePrefix("hy2://")
-            val hashIndex = str.lastIndexOf('#')
-            val remark = if (hashIndex > 0) URLDecoder.decode(str.substring(hashIndex + 1), "UTF-8") else "Hysteria2 Server"
-            val mainPart = if (hashIndex > 0) str.substring(0, hashIndex) else str
-
-            val queryIndex = mainPart.indexOf('?')
-            val userInfo = if (queryIndex > 0) mainPart.substring(0, queryIndex) else mainPart
-            val queryString = if (queryIndex > 0) mainPart.substring(queryIndex + 1) else ""
-
-            val atIndex = userInfo.indexOf('@')
-            val password = if (atIndex > 0) userInfo.substring(0, atIndex) else userInfo
-            val server = if (atIndex > 0) userInfo.substring(atIndex + 1) else ""
-            val colonIndex = server.lastIndexOf(':')
-            val address = if (colonIndex > 0) server.substring(0, colonIndex) else server
-            val port = if (colonIndex > 0) server.substring(colonIndex + 1).toIntOrNull() ?: 443 else 443
-
-            val params = parseQueryString(queryString)
-
-            ProfileItem(
-                guid = UUID.randomUUID().toString(),
-                remarks = remark,
-                configType = EConfigType.HYSTERIA2,
-                address = address,
-                port = port,
-                id = password,
-                security = "tls",
-                sni = params["sni"] ?: "",
-                fingerprint = params["insecure"] ?: ""
-            )
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    // ==================== Helpers ====================
-
-    private fun parseQueryString(query: String): Map<String, String> {
-        val params = mutableMapOf<String, String>()
-        if (query.isEmpty()) return params
-        query.split("&").forEach { param ->
-            val parts = param.split("=", limit = 2)
-            if (parts.size == 2) {
-                params[URLDecoder.decode(parts[0], "UTF-8")] = URLDecoder.decode(parts[1], "UTF-8")
-            }
-        }
-        return params
+        val body = uri.substringAfter("://")
+        val p = splitUri(body, "Hysteria2 Server")
+        if (p.host.isEmpty()) return null
+        val q = p.query
+        return ProfileItem(
+            guid = UUID.randomUUID().toString(),
+            remarks = p.remark,
+            configType = EConfigType.HYSTERIA2,
+            address = p.host,
+            port = p.port,
+            id = p.userInfo,
+            security = "tls",
+            tls = "tls",
+            sni = q["sni"] ?: "",
+            allowInsecure = q["insecure"] == "1" || q["insecure"] == "true"
+        )
     }
 }

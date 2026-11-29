@@ -29,11 +29,6 @@
             android:title="Bypass LAN"
             android:summary="Exclude local network from VPN" />
 
-        <CheckBoxPreference
-            android:key="pref_local_dns"
-            android:defaultValue="true"
-            android:title="Local DNS"
-            android:summary="Use local DNS for better compatibility" />
 
         <EditTextPreference
             android:key="pref_vpn_mtu"
@@ -52,11 +47,6 @@
     <!-- Tunnel Settings -->
     <PreferenceCategory android:title="Tunnel Settings">
 
-        <CheckBoxPreference
-            android:key="pref_use_hev_tunnel"
-            android:defaultValue="true"
-            android:title="Use hev-socks5-tunnel"
-            android:summary="Faster tunnel implementation (recommended)" />
 
         <ListPreference
             android:key="pref_hev_log_level"
@@ -82,11 +72,6 @@
             android:title="SOCKS Port"
             android:summary="Local SOCKS proxy port" />
 
-        <EditTextPreference
-            android:key="pref_http_port"
-            android:defaultValue="10809"
-            android:title="HTTP Port"
-            android:summary="Local HTTP proxy port" />
 
         <EditTextPreference
             android:key="pref_remote_dns"
@@ -97,8 +82,8 @@
         <EditTextPreference
             android:key="pref_domestic_dns"
             android:defaultValue="localhost"
-            android:title="Domestic DNS"
-            android:summary="DNS for domestic domains" />
+            android:title="Fallback DNS"
+            android:summary="Used when Remote DNS fails (localhost = system DNS)" />
 
         <ListPreference
             android:key="pref_core_log_level"
@@ -141,12 +126,6 @@
             android:title="Confirm Server Delete"
             android:summary="Show confirmation before deleting" />
 
-        <ListPreference
-            android:key="pref_theme"
-            android:defaultValue="dark"
-            android:title="Theme"
-            android:entries="@array/themes"
-            android:entryValues="@array/themes" />
 
     </PreferenceCategory>
 
