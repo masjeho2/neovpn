@@ -11,14 +11,14 @@ android {
         applicationId = "com.neovpn"
         minSdk = 23
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.5"
+        versionCode = 6
+        versionName = "1.0.6"
         multiDexEnabled = true
     }
 
     signingConfigs {
         create("release") {
-            storeFile = file("../neovpn-release.jks")
+            storeFile = file("../neovpn-release-v2.jks")
             storePassword = (project.findProperty("NEOVPN_KS_PASS") as String?) ?: System.getenv("NEOVPN_KS_PASS") ?: ""
             keyAlias = "neovpn"
             keyPassword = (project.findProperty("NEOVPN_KS_PASS") as String?) ?: System.getenv("NEOVPN_KS_PASS") ?: ""
