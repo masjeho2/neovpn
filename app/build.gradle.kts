@@ -19,9 +19,9 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("../neovpn-release.jks")
-            storePassword = "neovpn123"
+            storePassword = (project.findProperty("NEOVPN_KS_PASS") as String?) ?: System.getenv("NEOVPN_KS_PASS") ?: ""
             keyAlias = "neovpn"
-            keyPassword = "neovpn123"
+            keyPassword = (project.findProperty("NEOVPN_KS_PASS") as String?) ?: System.getenv("NEOVPN_KS_PASS") ?: ""
         }
     }
 

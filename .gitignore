@@ -20,3 +20,11 @@ local.properties
 build/
 .gradle/
 *.apk
+*.jks
+*.keystore
+local.properties
+build/
+.gradle/
+.idea/
+*.apk
+node_modules/
