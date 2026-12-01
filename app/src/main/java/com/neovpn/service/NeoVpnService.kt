@@ -347,7 +347,7 @@ class NeoVpnService : VpnService() {
         return NotificationCompat.Builder(this, NeoApplication.CHANNEL_ID)
             .setContentTitle("NeoVPN")
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_power)
+            .setSmallIcon(R.drawable.ic_stat_vpn)
             .setContentIntent(openIntent)
             .addAction(0, "Disconnect", stopIntent)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

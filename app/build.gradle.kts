@@ -95,3 +95,12 @@ dependencies {
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("com.tencent:mmkv:1.3.9")
 }
+
+// geoip.dat & geosite.dat dibawa libv2ray.aar tapi tidak dipakai (routing pakai CIDR eksplisit)
+tasks.matching { it.name.matches(Regex("merge.*Assets")) }.configureEach {
+    doLast {
+        outputs.files.files.forEach { dir ->
+            fileTree(dir) { include("**/geoip.dat", "**/geosite.dat") }.forEach { it.delete() }
+        }
+    }
+}
